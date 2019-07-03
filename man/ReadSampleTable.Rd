@@ -8,6 +8,8 @@ ReadSampleTable(mbSetObj, dataName)
 }
 \arguments{
 \item{mbSetObj}{Input the name of the mbSetObj.}
+
+\item{dataName}{Input the sample data file name.}
 }
 \description{
 This functions reads in sample data.
