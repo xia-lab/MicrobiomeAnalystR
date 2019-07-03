@@ -2,7 +2,7 @@
 % Please edit documentation in R/general_anal.R
 \name{PlotImpVar}
 \alias{PlotImpVar}
-\title{Helper function to plot variable importance}
+\title{Helper function to plot variable importance (for RF and LEfSe)}
 \usage{
 PlotImpVar(mbSetObj, imp.vec, xlbl, feature, color.BW = FALSE)
 }
