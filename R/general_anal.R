@@ -813,12 +813,13 @@ PerformMetagenomeSeqAnal<-function(mbSetObj, variable, p.lvl, shotgunid, taxrank
   sigfeat <- rownames(resTable);
   
   #prepare individual boxplot (MRcounts + pData already extracted from subprocess)
+  #each significant taxon's own counts, taken by its name: the result table is sorted, the counts are in the data's order
   box_data <- mgs_result$box_counts;
+  box_data <- box_data[sigfeat[sigfeat %in% rownames(box_data)], , drop = FALSE];
 
   #samples in rows
   box_data <- t(box_data);
   box_data <- data.frame(box_data,check.names=FALSE);
-  colnames(box_data) <- sigfeat;
 
   claslbl <- mgs_result$pdata_col;
   box_data$class <- unlist(claslbl);
