@@ -313,17 +313,16 @@ my.json.scatter.pair <- function(filenm,analysisVar, taxrank){
         count = 1
         for(k in 1:length(nodes2)){
           if(nodes2[[k]][["id"]] %in% rownames(loading.data) || nodes2[[k]][["label"]] %in% rownames(loading.data)){
+            # the node keeps its own id and label (they were taken by position from one layer's names while k counts both layers' nodes)
             pca_loading[[count]] <- nodes2[[k]]
-            pca_loading[[count]][["id"]]=ids[k]
-            pca_loading[[count]][["label"]]=names[k]
             pca_loading[[count]][["omicstype"]]=type.vec[k]
             inx = which(rownames(loading.data) == nodes2[[k]][["id"]]);
             if(length(inx) == 0){
               inx = which(rownames(loading.data) == nodes2[[k]][["label"]]);
             }
             pca_loading[[count]][["fx"]] = loading.data[inx,1]
-            pca_loading[[count]][["fx"]] = loading.data[inx,2]
-            pca_loading[[count]][["fx"]] = loading.data[inx,3]
+            pca_loading[[count]][["fy"]] = loading.data[inx,2]
+            pca_loading[[count]][["fz"]] = loading.data[inx,3]
             count = count +1;
             
           }
