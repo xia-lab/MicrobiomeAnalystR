@@ -3477,7 +3477,7 @@ PerformCategoryComp <- function(mbSetObj, taxaLvl, method, distnm, variable, pai
             grp <- factor(grp_info$values, levels = grp_info$levels)
             if (length(levels(grp)) == 2) {
               pairwise_res <- data.frame(t(c(stat.info.vec, p.adj = signif(resTab$`Pr(>F)`, 5))))
-              rownames(pairwise_res) <- paste(levels(grp)[1], ".vs.", levels(grp)[2])
+              rownames(pairwise_res) <- paste(levels(grp)[1], "vs", levels(grp)[2])
             } else {
               co <- combn(levels(grp), 2)
               nco <- ncol(co)
