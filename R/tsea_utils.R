@@ -383,6 +383,7 @@ GetTseaListLevel <- function(mbSetObj){
 CalculateHyperScore <- function(mbSetObj, background = NULL){
   
   mbSetObj <- .get.mbSetObj(mbSetObj);
+  err.vec <<- "";   # this test's messages only: the page shows every one, and a library tried before left its own
 
   nm.map <- GetFinalNameMap(mbSetObj);
   # a library holds names of one level: the list is rolled up to it, never down (qset: what the list is read from)
@@ -563,6 +564,7 @@ CalculateHyperScore <- function(mbSetObj, background = NULL){
 CalculateGseaScore <- function(mbSetObj){
 
   mbSetObj <- .get.mbSetObj(mbSetObj);
+  err.vec <<- "";   # this test's messages only: the page shows every one, and a library tried before left its own
 
   nm.map <- GetFinalNameMap(mbSetObj);
   # a library holds names of one level: the ranking is rolled up to it, never down (qset: what the ranking is read from)
@@ -769,8 +771,8 @@ ShowTseaResult <- function(mbSetObj, key){
 
 #'Prepare the data of the enrichment network viewer from a taxon set result.
 #'@description The enrichment network viewer (the one MetaboAnalyst opens for its enrichment results) draws two networks from one JSON
-#'and switches between them with its own View option: the sets only (nodes, edges: two sets are joined when they share at least 20% of
-#'their taxa) and the sets with the taxa in them (bnodes, bedges: a line from a set to each of its members, the library's members the set
+#'and switches between them with its own View option: the sets only (nodes, edges: two sets are joined when they share at least 2 taxa
+#'and their Jaccard index is at least 0.25, enrich_net_edge_ok) and the sets with the taxa in them (bnodes, bedges: a line from a set to each of its members, the library's members the set
 #'network joins its sets by, so two sets that share taxa are joined there too; a taxon node says whether it hit and whether it was tested). It is written from
 #'the result in state (\code{analSet$ora.mat} and \code{ora.hits}: the over-representation result and the rank-based one alike, the
 #'leading-edge taxa being the hits of the latter), for the top 50 sets as the page's own network. The JSON has the shape

@@ -10,7 +10,7 @@ my.16sfun.anot<-function(mbSetObj, type, pipeline,ggversion) {
   mbSetObj$dataSet$type <- type;
   merge.otu <- ov_qs_read("data.orig");
  
-  merge.otu <- apply(merge.otu, 2, as.numeric);
+  merge.otu <- as.matrix(merge.otu); storage.mode(merge.otu) <- "double";   # numbers, keeping the OTU IDs PICRUSt matches (apply(, 2, as.numeric) dropped them)
   current.msg<<- "null"
   err.vec <<- "null"
   print(c(pipeline,type))
@@ -118,6 +118,10 @@ my.16sfun.anot<-function(mbSetObj, type, pipeline,ggversion) {
             merge.otu[,1]<-as.character(merge.otu[,1]);
             merge.otu[,1]<-otu.dic[match(merge.otu$X.OTU_IDs,otu.dic$Greengenes),1];
             merge.otu<-merge.otu[!is.na(merge.otu$X.OTU_IDs),];
+            if(nrow(merge.otu) == 0){   # an ASV table: its row IDs are sequences, none a Greengenes OTU ID
+              AddErrMsg("None of the table's row IDs is a Greengenes OTU ID, which PICRUSt matches to its reference. A table of ASV sequences is predicted with Tax4Fun2.");
+              return(0);
+            }
             nm<-rownames(merge.otu)<-merge.otu[,1];
             merge.otu<-merge.otu[,-1];
             merge.otu<-apply(merge.otu, 2, as.numeric);
@@ -233,6 +237,10 @@ my.16sfun.anot<-function(mbSetObj, type, pipeline,ggversion) {
             merge.otu[,1]<-as.character(merge.otu[,1]);
             merge.otu[,1]<-otu.dic[match(merge.otu$X.OTU_IDs,otu.dic$Greengenes),1];
             merge.otu<-merge.otu[!is.na(merge.otu$X.OTU_IDs),];
+            if(nrow(merge.otu) == 0){   # an ASV table: its row IDs are sequences, none a Greengenes OTU ID
+              AddErrMsg("None of the table's row IDs is a Greengenes OTU ID, which PICRUSt matches to its reference. A table of ASV sequences is predicted with Tax4Fun2.");
+              return(0);
+            }
             nm<-rownames(merge.otu)<-merge.otu[,1];
             merge.otu<-merge.otu[,-1];
             merge.otu<-apply(merge.otu, 2, as.numeric);
