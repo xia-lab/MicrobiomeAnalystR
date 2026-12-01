@@ -169,7 +169,7 @@ test_that("two sets that share taxa but no hit are joined through those taxa in 
   d <- build(m, hits2, lib2)$json
   to.t1 <- vapply(Filter(function(e) e$source == "t1", d$bedges), function(e) e$target, "")
   expect_equal(sort(to.t1), c("A", "B"), info = "the taxon the two sets share is one node, and both sets reach it")
-  expect_equal(length(d$edges), 1, info = "the set network joins the same two sets")
+  expect_equal(length(d$edges), 0, info = "one shared taxon does not join them in the set network (enrich_net_edge_ok: 2 shared, Jaccard 0.25)")
 })
 
 test_that("a member the study did not test is marked as not tested, a hit as a hit", {
