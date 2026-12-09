@@ -3759,18 +3759,20 @@ PlotDiagnostic <- function(imgName, dpi=default.dpi, format="png",alg, taxrank="
     nms <- names(error)[inx.x];
     subsetdf <- error.df[which(error.df$Samples %in% nms),]
     
+    # sample names on the x axis are written vertically, at a size that fits their number (the plot is 10 in wide), so each can be read;
+    # theme_bw() comes first: placed last it replaced the axis settings, and the names were drawn level, one over another
+    x.size <- max(4, min(11, 0.9 * 10 * 72 / max(1, nrow(error.df))));
     p = ggplot(error.df, aes(x = Samples, y = Procrustes_residual)) + geom_col() + geom_hline(yintercept = summary(error)[c(2,3,5)])+
-      theme(axis.text.x=element_blank(),
-            axis.ticks.x=element_blank(),
-            text = element_text(size = 16)) +
+      theme_bw() +
+      theme(text = element_text(size = 16),
+            axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = x.size)) +
       ggrepel::geom_text_repel(
         data = subsetdf,
         aes(label = Samples),
         size = 5,
         box.padding = unit(0.35, "lines"),
         point.padding = unit(0.3, "lines")
-      ) +
-      theme_bw()
+      )
     print(p)
     mbSetObj$imgSet$procrustes$diagnostic <- imgNm
   }else if(alg == "diablo"){
