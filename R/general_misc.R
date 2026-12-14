@@ -844,6 +844,7 @@ run_func_via_microservice <- function(func, args = list(), timeout_sec = 60, all
   # files, so the child only needs those helpers defined; the result travels back through the files.
   if (requireNamespace("callr", quietly = TRUE)) {
     child_failed <- FALSE
+    timed_out <- FALSE
     child_err <- NULL
     res <- tryCatch(
       callr::r(
@@ -860,12 +861,23 @@ run_func_via_microservice <- function(func, args = list(), timeout_sec = 60, all
           assign("ov_qs_read", ov_qs_read, globalenv()); assign("ov_qs_save", ov_qs_save, globalenv()); assign("ov_qs_exists", ov_qs_exists, globalenv())
           do.call(func, args)
         },
-        args = list(func = func, args = args), timeout = timeout_sec, show = FALSE
+        args = list(func = func, args = args), timeout = timeout_sec, show = FALSE,
+        # supervise: the child dies with this process. callr enforces the timeout from here, so a child left behind when this
+        # process is killed would run without any limit.
+        supervise = TRUE
       ),
       error = function(e) {
+        if (inherits(e, "callr_timeout_error")) {
+          # A job that ran out of time is not run again in-process: setTimeLimit cannot stop C code (dist, hclust, BLAS),
+          # so it would run without a limit inside this process. The caller sees no result, as for any failed child.
+          message("[rc_microservice] child stopped after ", timeout_sec, " s; not run again in-process")
+          timed_out <<- TRUE
+          return(NULL)
+        }
         child_err <<- conditionMessage(e)
         message("[rc_microservice] child failed (", child_err, ")", if (allow_fallback) "; running in-process" else "")
         child_failed <<- TRUE; NULL })
+    if (timed_out) return(if (allow_fallback) invisible(NULL) else list(success = FALSE, message = paste0("the analysis ran longer than ", timeout_sec, " s and was stopped")))
     if (!child_failed) return(res)
     # Heavy fits (e.g. ANCOM-BC2) must not fall back: in-process they load their dependencies into the
     # session's Rserve worker and leave it holding GBs, which _clean_jobs.sh then kills (session lost).
