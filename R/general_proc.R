@@ -2138,9 +2138,9 @@ CreatePhyloseqObj<-function(mbSetObj, type, taxa_type, taxalabel,isNormInput){
         taxa_names(mbSetObj$dataSet$taxa_table)<-rownames(taxa_table);
       }
       # creating phyloseq object
-      if(isNormInput=="false"){
-        data.proc<-apply(data.proc,2,as.integer);
-      }  
+      # the values as uploaded (only whole numbers are rounded, which changes none): as.integer truncated a table not
+      # uploaded as Normalized data, so relative abundances became 0 and 2.9999999999 became 2
+      data.proc <- .counts.or.as.uploaded(mbSetObj, data.proc);
        data.proc<-otu_table(data.proc,taxa_are_rows =TRUE);
       taxa_names(data.proc)<-taxa_names(mbSetObj$dataSet$taxa_table);
       # removing constant column and making standard names
@@ -2231,9 +2231,8 @@ CreatePhyloseqObj<-function(mbSetObj, type, taxa_type, taxalabel,isNormInput){
     } else if(any(c(type == "biom", type == "mothur"))){
       # creating phyloseq object
       feat_nm<-rownames(data.proc);
-      if(isNormInput=="false"){
-        data.proc<-apply(data.proc,2,as.integer);
-      }
+      # the values as uploaded, as above
+      data.proc <- .counts.or.as.uploaded(mbSetObj, data.proc);
       data.proc<-otu_table(data.proc,taxa_are_rows =TRUE);
       taxa_names(data.proc)<-feat_nm;
       #sanity check: features name of taxonomy table should match feature names in OTU abundance table,Only features in filtered OTU tables are selected additional are removed.
