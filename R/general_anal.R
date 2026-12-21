@@ -599,7 +599,17 @@ PerformMetagenomeSeqAnal<-function(mbSetObj, variable, p.lvl, shotgunid, taxrank
   filt.dataphy <- filt.dataphy[,colnames(filt.dataphy) %in% rownames(sample_table)]
   }
  
-  filt.dataphy <- apply(filt.dataphy,2,as.integer);
+  # 2026-12-14 (Species-Resolved, Khoi agreed): metagenomeSeq needs counts. Data that are not whole
+  # numbers (relative abundance, fractions, percentages, CPM) are scaled per sample to 1,000,000 before
+  # rounding, so they do not all become 0; count data are unchanged.
+  filt.dataphy <- as.matrix(filt.dataphy);
+  if (any(abs(filt.dataphy - round(filt.dataphy)) > 1e-8, na.rm = TRUE)) {
+    cs <- colSums(filt.dataphy, na.rm = TRUE); cs[cs <= 0] <- 1;
+    filt.dataphy <- round(sweep(filt.dataphy, 2, cs, "/") * 1e6);
+  }
+  # Khoi 2026-12-15: round to whole numbers only for counts; relative abundances (e.g. HUMAnN, all < 1) would all become 0
+  filt.dataphy <- as.matrix(filt.dataphy);
+  if (isTRUE(all(filt.dataphy == round(filt.dataphy), na.rm = TRUE))) filt.dataphy <- apply(filt.dataphy, 2, as.integer);
   filt.dataphy <- otu_table(filt.dataphy,taxa_are_rows =TRUE);
 
   filt.dataphy <- merge_phyloseq(filt.dataphy, sample_table);
@@ -1409,7 +1419,9 @@ PerformRNAseqDE<-function(mbSetObj, opts, p.lvl, variable, shotgunid, taxrank, f
   # build phyloslim obj in fly
 
   filt.dataphy <- mbSetObj$dataSet$filt.data;
-  filt.dataphy <- apply(filt.dataphy, 2, as.integer);
+  # Khoi 2026-12-15: round to whole numbers only for counts; relative abundances (e.g. HUMAnN, all < 1) would all become 0
+  filt.dataphy <- as.matrix(filt.dataphy);
+  if (isTRUE(all(filt.dataphy == round(filt.dataphy), na.rm = TRUE))) filt.dataphy <- apply(filt.dataphy, 2, as.integer);
   filt.dataphy <- otu_table(filt.dataphy, taxa_are_rows =TRUE);
   sample_table <- sample_data(mbSetObj$dataSet$proc.phyobj, errorIfNULL=TRUE);
   filt.dataphy <- merge_phyloseq(filt.dataphy, sample_table);
@@ -3779,9 +3791,11 @@ SetKEGGNetVisOpt <- function(mbSetObj, nm){
 }
 
 # A table uploaded as Normalized data keeps its values: rounding to integers, which the count
-# models need, turns relative abundances into zeros.
+# models need, turns relative abundances into zeros. So does any table that is not whole numbers
+# (HUMAnN output in RPK, relative abundances not flagged as Normalized data).
 .counts.or.as.uploaded <- function(mbSetObj, dat){
-  if(.is.normalized.input(mbSetObj)) as.matrix(dat) else apply(dat, 2, as.integer)
+  dat <- as.matrix(dat);
+  if(.is.normalized.input(mbSetObj) || !isTRUE(all(dat == round(dat), na.rm = TRUE))) dat else apply(dat, 2, as.integer)
 }
 
 .counts.only.msg <- function(method){

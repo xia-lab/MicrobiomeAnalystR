@@ -4,7 +4,13 @@
 \alias{PackMeteorResults}
 \title{Pack merged Meteor2 tables for upload}
 \usage{
-PackMeteorResults(merged.dir, zip.file, prefix = "output")
+PackMeteorResults(
+  merged.dir,
+  zip.file,
+  prefix = "output",
+  meteor.bin = NULL,
+  include.module.definitions = TRUE
+)
 }
 \arguments{
 \item{merged.dir}{Folder with the merged tables.}
@@ -12,6 +18,13 @@ PackMeteorResults(merged.dir, zip.file, prefix = "output")
 \item{zip.file}{Path of the zip file to write.}
 
 \item{prefix}{File prefix used by 'meteor merge' (default "output").}
+
+\item{meteor.bin}{Path to the meteor executable; NULL to search. Used only to
+export the complete module definitions for a full-catalogue bundle.}
+
+\item{include.module.definitions}{TRUE to add Meteor2's complete module definition
+table to a full-catalogue bundle. Light-catalogue bundles have no module tables and
+do not need Meteor2 to be installed when they are packed.}
 }
 \value{
 The path of the zip file (invisibly).
@@ -19,5 +32,7 @@ The path of the zip file (invisibly).
 \description{
 Writes a zip file with the merged species, taxonomy, module, module
 completeness and function tables (gene tables are left out) for upload to
-MicrobiomeAnalyst.
+MicrobiomeAnalyst. For a full catalogue, the complete module definition library
+bundled with Meteor2 is exported as \code{<prefix>_modules_definition_full.tsv} so
+modules that appear when the completeness threshold is lowered still have names.
 }
