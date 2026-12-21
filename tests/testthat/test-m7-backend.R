@@ -1,7 +1,7 @@
 context("Module 7 R backend: processing, statistics, exports and figures")
 
 env <- new.env()
-suppressMessages(sys.source(testthat::test_path("../../R/ctx_function.R"), envir = env))
+suppressMessages(sys.source(testthat::test_path("../../R/m7_function.R"), envir = env))
 
 make_replicated_ctx <- function() {
   samples <- c(paste0("A", 1:4), paste0("B", 1:4))
@@ -91,7 +91,7 @@ make_replicated_ctx <- function() {
 
 test_that("the data-check summary reports the input and per-sample mapping information", {
   ctx <- make_replicated_ctx()
-  checked <- env$ValidateCtxData(ctx)
+  checked <- env$M7ValidateMeteor2Data(ctx)
 
   expect_s3_class(checked, "ctx_check")
   expect_true(checked$can.run.module7)
@@ -102,7 +102,7 @@ test_that("the data-check summary reports the input and per-sample mapping infor
 
 test_that("species filtering removes displayed carriers without changing full module totals", {
   ctx <- make_replicated_ctx()
-  processed <- env$ProcessCtxData(
+  processed <- env$M7ProcessMeteor2Data(
     ctx,
     completeness = 0.9,
     species.prevalence = 0.25,
@@ -123,7 +123,7 @@ test_that("species filtering removes displayed carriers without changing full mo
   rebuilt[cbind(match(summed$mod_id, rownames(rebuilt)), match(summed$sample, colnames(rebuilt)))] <- summed$contribution
   # Module totals use the full input, independently of the species filter.
   # The rare carrier msp_4 contributes one unit to M2 in B4 only.
-  full <- env$ProcessCtxData(ctx, completeness = 0.9, normalization = "relative")
+  full <- env$M7ProcessMeteor2Data(ctx, completeness = 0.9, normalization = "relative")
   expect_equal(processed$module.abundance, full$module.abundance, tolerance = 1e-12)
   expect_false("msp_4" %in% processed$contribution$contributions$msp_name)
   expected.removed <- processed$module.abundance * 0
@@ -133,7 +133,7 @@ test_that("species filtering removes displayed carriers without changing full mo
 
 test_that("lowering completeness makes a partial module available", {
   ctx <- make_replicated_ctx()
-  processed <- env$ProcessCtxData(ctx, completeness = 0.5, module.prevalence = 0.5)
+  processed <- env$M7ProcessMeteor2Data(ctx, completeness = 0.5, module.prevalence = 0.5)
 
   expect_true("M3" %in% rownames(processed$module.abundance))
   expect_equal(processed$module.abundance["M3", ], ctx$species["msp_1", ])
@@ -141,8 +141,8 @@ test_that("lowering completeness makes a partial module available", {
 
 test_that("replicated groups produce effect, p-value and FDR results", {
   ctx <- make_replicated_ctx()
-  processed <- env$ProcessCtxData(ctx, module.prevalence = 0.25)
-  result <- env$PerformModuleDA(processed, "group", method = "wilcox")
+  processed <- env$M7ProcessMeteor2Data(ctx, module.prevalence = 0.25)
+  result <- env$M7PerformModuleDA(processed, "group", method = "wilcox")
 
   expect_s3_class(result, "ctx_da")
   m1 <- result[result$mod_id == "M1", ]
@@ -163,14 +163,14 @@ test_that("group analysis refuses one-sample groups", {
   ctx$report <- ctx$report[match(keep, ctx$report$sample_name), , drop = FALSE]
   ctx$samples <- keep
 
-  expect_error(env$PerformModuleDA(ctx, "group"), "at least 2 samples")
+  expect_error(env$M7PerformModuleDA(ctx, "group"), "at least 2 samples")
 })
 
 test_that("processed contributions support shift and redundancy calculations", {
   ctx <- make_replicated_ctx()
-  processed <- env$ProcessCtxData(ctx, module.prevalence = 0.25)
-  shift <- env$ComputeContributionShift(processed, "M1", "group")
-  redundancy <- env$ComputeFunctionalRedundancy(processed, modules = "M1")
+  processed <- env$M7ProcessMeteor2Data(ctx, module.prevalence = 0.25)
+  shift <- env$M7ComputeContributionShift(processed, "M1", "group")
+  redundancy <- env$M7ComputeRedundancy(processed, modules = "M1")
 
   expect_gt(shift$shift[shift$msp_name == "msp_1"], 15)
   expect_equal(nrow(redundancy), 8)
@@ -179,12 +179,12 @@ test_that("processed contributions support shift and redundancy calculations", {
 
 test_that("all Module 7 result tables are exported as CSV", {
   ctx <- make_replicated_ctx()
-  processed <- env$ProcessCtxData(ctx, module.prevalence = 0.25)
-  differential <- env$PerformModuleDA(processed, "group")
-  shift <- env$ComputeContributionShift(processed, "M1", "group")
+  processed <- env$M7ProcessMeteor2Data(ctx, module.prevalence = 0.25)
+  differential <- env$M7PerformModuleDA(processed, "group")
+  shift <- env$M7ComputeContributionShift(processed, "M1", "group")
   out.dir <- tempfile("ctx_export_")
   on.exit(unlink(out.dir, recursive = TRUE), add = TRUE)
-  paths <- env$ExportCtxResults(processed, out.dir, differential, shift)
+  paths <- env$M7ExportResults(processed, out.dir, differential, shift)
 
   expect_true(all(file.exists(paths)))
   expect_true(all(c("module_abundance", "contributions", "carriers", "functional_redundancy",
@@ -194,13 +194,13 @@ test_that("all Module 7 result tables are exported as CSV", {
 test_that("the four Module 7 plot functions return ggplot objects", {
   skip_if_not_installed("ggplot2")
   ctx <- make_replicated_ctx()
-  processed <- env$ProcessCtxData(ctx, module.prevalence = 0.25)
-  shift <- env$ComputeContributionShift(processed, "M1", "group")
+  processed <- env$M7ProcessMeteor2Data(ctx, module.prevalence = 0.25)
+  shift <- env$M7ComputeContributionShift(processed, "M1", "group")
 
-  contribution.plot <- env$PlotModuleContribution(processed, "M1", "group")
-  shift.plot <- env$PlotContributionShift(shift)
-  redundancy.plot <- env$PlotFunctionalRedundancy(processed, "M1", "group")
-  heatmap.plot <- env$PlotCompletenessHeatmap(processed, modules = c("M1", "M2"), top.species = 3)
+  contribution.plot <- env$M7PlotContribution(processed, "M1", "group")
+  shift.plot <- env$M7PlotContributionShift(shift)
+  redundancy.plot <- env$M7PlotRedundancy(processed, "M1", "group")
+  heatmap.plot <- env$M7PlotCompletenessHeatmap(processed, modules = c("M1", "M2"), top.species = 3)
 
   expect_s3_class(contribution.plot, "ggplot")
   expect_s3_class(shift.plot, "ggplot")

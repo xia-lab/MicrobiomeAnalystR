@@ -8,7 +8,7 @@ if (getRversion() >= "2.15.1") {
   utils::globalVariables(c("carrier", "direction", "group", "module", "value"))
 }
 
-.ctx_read_table <- function(path) {
+.m7_read_table <- function(path) {
   utils::read.delim(
     path,
     check.names = FALSE,
@@ -19,7 +19,7 @@ if (getRversion() >= "2.15.1") {
   )
 }
 
-.ctx_numeric_matrix <- function(x, id.column, label, allow.na = FALSE) {
+.m7_numeric_matrix <- function(x, id.column, label, allow.na = FALSE) {
   if (!id.column %in% colnames(x)) {
     stop(label, " must contain a '", id.column, "' column.")
   }
@@ -64,7 +64,7 @@ if (getRversion() >= "2.15.1") {
 
 # Convert a feature-by-sample abundance matrix to within-sample TSS percentages.
 # Zero-total samples remain zero; zeros are not replaced before normalization.
-.ctx_tss_percent <- function(x) {
+.m7_tss_percent <- function(x) {
   x <- as.matrix(x)
   totals <- colSums(x)
   scale <- numeric(length(totals))
@@ -75,7 +75,7 @@ if (getRversion() >= "2.15.1") {
 }
 
 # Apply the agreed log2(TSS + min(TSS)/2) transform using positive TSS values.
-.ctx_log2_tss <- function(x) {
+.m7_log2_tss <- function(x) {
   positive <- x[is.finite(x) & x > 0]
   if (length(positive) == 0) {
     return(list(matrix = x, pseudocount = NA_real_))
@@ -84,7 +84,7 @@ if (getRversion() >= "2.15.1") {
   list(matrix = log2(x + pseudocount), pseudocount = pseudocount)
 }
 
-.ctx_read_metadata <- function(metadata) {
+.m7_read_metadata <- function(metadata) {
   if (is.null(metadata)) {
     return(NULL)
   }
@@ -114,7 +114,7 @@ if (getRversion() >= "2.15.1") {
   metadata
 }
 
-.ctx_bundle_tables <- function(bundle) {
+.m7_bundle_tables <- function(bundle) {
   if (dir.exists(bundle)) {
     paths <- list.files(bundle, pattern = "\\.tsv$", full.names = TRUE, recursive = TRUE)
     return(list(paths = paths, temporary = NULL))
@@ -146,7 +146,7 @@ if (getRversion() >= "2.15.1") {
   list(paths = paths, temporary = extract.dir)
 }
 
-.ctx_report_values <- function(report, candidates) {
+.m7_report_values <- function(report, candidates) {
   nm <- candidates[candidates %in% colnames(report)][1]
   if (is.na(nm)) {
     return(character(0))
@@ -173,8 +173,8 @@ if (getRversion() >= "2.15.1") {
 #' metadata, source and version information. A light catalogue returns species
 #' data with `module7.available = FALSE`.
 #' @export
-ReadCtxBundle <- function(bundle, metadata = NULL, prefix = NULL) {
-  found <- .ctx_bundle_tables(bundle)
+M7ReadMeteor2Bundle <- function(bundle, metadata = NULL, prefix = NULL) {
+  found <- .m7_bundle_tables(bundle)
   if (!is.null(found$temporary)) {
     on.exit(unlink(found$temporary, recursive = TRUE, force = TRUE), add = TRUE)
   }
@@ -213,11 +213,11 @@ ReadCtxBundle <- function(bundle, metadata = NULL, prefix = NULL) {
   }
   read.table <- function(suffix, required = FALSE) {
     path <- table.path(suffix, required)
-    if (is.null(path)) NULL else .ctx_read_table(path)
+    if (is.null(path)) NULL else .m7_read_table(path)
   }
 
   species.table <- read.table("msp", required = TRUE)
-  species <- .ctx_numeric_matrix(species.table, "msp_name", "MSP table")
+  species <- .m7_numeric_matrix(species.table, "msp_name", "MSP table")
   taxonomy <- read.table("msp_taxonomy", required = TRUE)
   if (!"msp_name" %in% colnames(taxonomy) || anyDuplicated(taxonomy$msp_name)) {
     stop("MSP taxonomy must contain one unique 'msp_name' row per species.")
@@ -254,7 +254,7 @@ ReadCtxBundle <- function(bundle, metadata = NULL, prefix = NULL) {
   modules <- module.info <- completeness <- NULL
   completeness.samples <- character(0)
   if (all(module.tables)) {
-    modules <- .ctx_numeric_matrix(read.table("modules"), "mod_id", "Module table")
+    modules <- .m7_numeric_matrix(read.table("modules"), "mod_id", "Module table")
     module.info <- read.table("modules_definition")
     if (!"id" %in% colnames(module.info) || anyDuplicated(module.info$id)) {
       stop("Module definitions must contain one unique 'id' row per module.")
@@ -318,7 +318,7 @@ ReadCtxBundle <- function(bundle, metadata = NULL, prefix = NULL) {
     module.info <- module.info[match(all.module.ids, module.info$id), , drop = FALSE]
     rownames(module.info) <- module.info$id
     completeness.samples <- setdiff(colnames(wide), c("msp_name", "mod_id"))
-    values <- .ctx_numeric_matrix(
+    values <- .m7_numeric_matrix(
       transform(wide, key = paste(wide$msp_name, wide$mod_id, sep = "\r"))[
         c("key", completeness.samples)
       ],
@@ -348,7 +348,7 @@ ReadCtxBundle <- function(bundle, metadata = NULL, prefix = NULL) {
   functions <- lapply(function.files, function(path) {
     suffix <- substring(basename(path), nchar(function.prefix) + 1)
     suffix <- sub("\\.tsv$", "", suffix)
-    .ctx_numeric_matrix(.ctx_read_table(path), "annotation", paste0(suffix, " table"))
+    .m7_numeric_matrix(.m7_read_table(path), "annotation", paste0(suffix, " table"))
   })
   if (length(function.files) > 0) {
     names(functions) <- sub("\\.tsv$", "", substring(basename(function.files), nchar(function.prefix) + 1))
@@ -367,7 +367,7 @@ ReadCtxBundle <- function(bundle, metadata = NULL, prefix = NULL) {
     startsWith(bases, function.prefix) & grepl("_carriers\\.tsv$", bases)
   ]
   carriers <- lapply(carrier.files, function(path) {
-    x <- .ctx_read_table(path)
+    x <- .m7_read_table(path)
     if (!all(c("msp_name", "annotation") %in% colnames(x))) {
       stop(basename(path), " must contain 'msp_name' and 'annotation'.")
     }
@@ -379,7 +379,7 @@ ReadCtxBundle <- function(bundle, metadata = NULL, prefix = NULL) {
     carriers <- NULL
   }
 
-  metadata <- .ctx_read_metadata(metadata)
+  metadata <- .m7_read_metadata(metadata)
   sample.sets <- list(species = colnames(species), report = as.character(report[[report.id]]))
   if (!is.null(modules)) {
     sample.sets$modules <- colnames(modules)
@@ -426,9 +426,9 @@ ReadCtxBundle <- function(bundle, metadata = NULL, prefix = NULL) {
     metadata = metadata,
     source = "meteor2",
     versions = list(
-      meteor = .ctx_report_values(report, c("profiling_meteor_version", "mapping_meteor_version")),
-      catalogue = .ctx_report_values(report, c("profiling_reference_name", "reference_name")),
-      normalization = .ctx_report_values(report, "normalization")
+      meteor = .m7_report_values(report, c("profiling_meteor_version", "mapping_meteor_version")),
+      catalogue = .m7_report_values(report, c("profiling_reference_name", "reference_name")),
+      normalization = .m7_report_values(report, "normalization")
     ),
     prefix = prefix,
     samples = common,
@@ -444,16 +444,16 @@ ReadCtxBundle <- function(bundle, metadata = NULL, prefix = NULL) {
 #' @description A species contributes its abundance to a module in a sample when
 #' its module completeness is at least `threshold`; otherwise its contribution is
 #' zero. Module abundance is the sum of those carrier contributions.
-#' @param ctx A full-catalogue object returned by [ReadCtxBundle()].
+#' @param ctx A full-catalogue object returned by [M7ReadMeteor2Bundle()].
 #' @param threshold Module completeness threshold from 0 to 1.
 #' @param modules Optional module IDs to retain.
 #' @param abundance.cache Optional module-by-sample abundance matrix from
-#' [PrepareModule7Completeness()].
+#' [M7PrepareCompleteness()].
 #' @return A `ctx_contribution` object with the recalculated module abundance matrix,
 #' long-form species contributions, a carrier summary and, when applicable, the
 #' maximum difference from Meteor2's own module table.
 #' @export
-ComputeModuleContribution <- function(ctx, threshold = 0.9, modules = NULL,
+M7ComputeContribution <- function(ctx, threshold = 0.9, modules = NULL,
                                      abundance.cache = NULL) {
   if (!inherits(ctx, "ctx_data") || !isTRUE(ctx$module7.available)) {
     stop("Module contributions require a full Meteor2 catalogue bundle.")
@@ -555,16 +555,16 @@ ComputeModuleContribution <- function(ctx, threshold = 0.9, modules = NULL,
 
 #' Prepare and cache Meteor2 module contributions for a completeness threshold
 #'
-#' @param ctx A full-catalogue object returned by [ReadCtxBundle()].
+#' @param ctx A full-catalogue object returned by [M7ReadMeteor2Bundle()].
 #' @param completeness Completeness threshold from 0 to 1.
 #' @param cache An optional cache previously returned by this function.
 #' @return A `ctx_completeness_cache` object with module abundance and counts.
 #' @export
-PrepareModule7Completeness <- function(ctx, completeness = 0.9, cache = NULL) {
+M7PrepareCompleteness <- function(ctx, completeness = 0.9, cache = NULL) {
   if (!inherits(ctx, "ctx_data") || !isTRUE(ctx$module7.available)) {
     stop("Module completeness preparation requires a full Meteor2 catalogue bundle.")
   }
-  completeness <- .ctx_proportion(completeness, "completeness")
+  completeness <- .m7_proportion(completeness, "completeness")
   if (completeness < 0.5) {
     stop("completeness must be between 0.5 and 1 for Module 7 processing.")
   }
@@ -574,7 +574,7 @@ PrepareModule7Completeness <- function(ctx, completeness = 0.9, cache = NULL) {
     identical(cache$module.ids, rownames(ctx$modules)) &&
     identical(cache$samples, colnames(ctx$species))
   module.abundance <- if (cache.matches) cache$module.abundance else {
-    .ctx_compute_module_abundance(ctx, completeness)
+    .m7_compute_module_abundance(ctx, completeness)
   }
   present <- rowSums(module.abundance > 0) > 0
   result <- list(
@@ -590,7 +590,7 @@ PrepareModule7Completeness <- function(ctx, completeness = 0.9, cache = NULL) {
   result
 }
 
-.ctx_compute_module_abundance <- function(ctx, completeness) {
+.m7_compute_module_abundance <- function(ctx, completeness) {
   x <- ctx$completeness
   species.index <- match(x$msp_name, rownames(ctx$species))
   sample.index <- match(x$sample, colnames(ctx$species))
@@ -613,21 +613,21 @@ PrepareModule7Completeness <- function(ctx, completeness = 0.9, cache = NULL) {
   module.abundance
 }
 
-.ctx_module7_cache_matches <- function(ctx, completeness, cache) {
+.m7_cache_matches <- function(ctx, completeness, cache) {
   inherits(cache, "ctx_completeness_cache") &&
     isTRUE(all.equal(cache$completeness, completeness)) &&
     identical(cache$module.ids, rownames(ctx$modules)) &&
     identical(cache$samples, colnames(ctx$species))
 }
 
-.ctx_module7_contribution <- function(ctx, completeness, completeness.cache = NULL) {
+.m7_contribution <- function(ctx, completeness, completeness.cache = NULL) {
   if (is.null(completeness.cache)) {
-    return(ComputeModuleContribution(ctx, threshold = completeness))
+    return(M7ComputeContribution(ctx, threshold = completeness))
   }
-  if (!.ctx_module7_cache_matches(ctx, completeness, completeness.cache)) {
+  if (!.m7_cache_matches(ctx, completeness, completeness.cache)) {
     stop("The cached module contributions do not match this dataset and completeness threshold.")
   }
-  ComputeModuleContribution(ctx, threshold = completeness,
+  M7ComputeContribution(ctx, threshold = completeness,
                             abundance.cache = completeness.cache$module.abundance)
 }
 
@@ -635,13 +635,13 @@ PrepareModule7Completeness <- function(ctx, completeness = 0.9, cache = NULL) {
 #'
 #' @description Builds the information needed by the Module 7 data-check page
 #' without changing the input data.
-#' @param ctx An object returned by [ReadCtxBundle()].
+#' @param ctx An object returned by [M7ReadMeteor2Bundle()].
 #' @return A `ctx_check` object containing an overall summary, one row per sample,
 #' validation messages and whether Module 7 can run.
 #' @export
-ValidateCtxData <- function(ctx) {
+M7ValidateMeteor2Data <- function(ctx) {
   if (!inherits(ctx, "ctx_data")) {
-    stop("ctx must be an object returned by ReadCtxBundle().")
+    stop("ctx must be an object returned by M7ReadMeteor2Bundle().")
   }
 
   sample.summary <- data.frame(sample = ctx$samples, stringsAsFactors = FALSE)
@@ -711,21 +711,21 @@ ValidateCtxData <- function(ctx) {
   result
 }
 
-.ctx_proportion <- function(value, name) {
+.m7_proportion <- function(value, name) {
   if (!is.numeric(value) || length(value) != 1 || is.na(value) || value < 0 || value > 1) {
     stop(name, " must be one number from 0 to 1.")
   }
   value
 }
 
-.ctx_nonnegative <- function(value, name) {
+.m7_nonnegative <- function(value, name) {
   if (!is.numeric(value) || length(value) != 1 || is.na(value) || value < 0) {
     stop(name, " must be one non-negative number.")
   }
   value
 }
 
-.ctx_positive_integer <- function(value, name) {
+.m7_positive_integer <- function(value, name) {
   if (!is.numeric(value) || length(value) != 1 || is.na(value) ||
       value < 1 || value != as.integer(value)) {
     stop(name, " must be one positive integer.")
@@ -738,7 +738,7 @@ ValidateCtxData <- function(ctx) {
 #' @description Calculates full-input TSS profiles before filtering. It filters
 #' taxonomy and completeness-derived module matrices independently, then retains
 #' separate log2(TSS + min(TSS)/2) matrices.
-#' @param ctx A full-catalogue object returned by [ReadCtxBundle()].
+#' @param ctx A full-catalogue object returned by [M7ReadMeteor2Bundle()].
 #' @param completeness Completeness threshold from 0 to 1.
 #' @param species.prevalence Minimum fraction of samples in which a species has
 #' positive TSS abundance; the prevalence comparison is strict (`>`).
@@ -749,12 +749,12 @@ ValidateCtxData <- function(ctx) {
 #' @param normalization `"none"` keeps original module units in module.abundance;
 #' `"relative"` returns module TSS percentages there. TSS and log2 matrices are
 #' returned in separate fields either way.
-#' @param completeness.cache Optional cache from [PrepareModule7Completeness()].
+#' @param completeness.cache Optional cache from [M7PrepareCompleteness()].
 #' @return A `ctx_processed` object with filtered species and module TSS matrices,
 #' separate log2 matrices, contributions, carrier summaries, module information,
 #' and a filter summary.
 #' @export
-ProcessCtxData <- function(ctx, completeness = 0.9,
+M7ProcessMeteor2Data <- function(ctx, completeness = 0.9,
                            species.prevalence = 0,
                            species.mean.abundance = 0,
                            module.prevalence = 0,
@@ -764,17 +764,17 @@ ProcessCtxData <- function(ctx, completeness = 0.9,
   if (!inherits(ctx, "ctx_data") || !isTRUE(ctx$module7.available)) {
     stop("Module 7 processing requires a full Meteor2 catalogue bundle.")
   }
-  completeness <- .ctx_proportion(completeness, "completeness")
+  completeness <- .m7_proportion(completeness, "completeness")
   if (completeness < 0.5) {
     stop("completeness must be between 0.5 and 1 for Module 7 processing.")
   }
-  species.prevalence <- .ctx_proportion(species.prevalence, "species.prevalence")
-  module.prevalence <- .ctx_proportion(module.prevalence, "module.prevalence")
-  species.mean.abundance <- .ctx_nonnegative(species.mean.abundance, "species.mean.abundance")
-  module.mean.abundance <- .ctx_nonnegative(module.mean.abundance, "module.mean.abundance")
+  species.prevalence <- .m7_proportion(species.prevalence, "species.prevalence")
+  module.prevalence <- .m7_proportion(module.prevalence, "module.prevalence")
+  species.mean.abundance <- .m7_nonnegative(species.mean.abundance, "species.mean.abundance")
+  module.mean.abundance <- .m7_nonnegative(module.mean.abundance, "module.mean.abundance")
   normalization <- match.arg(normalization)
 
-  species.tss.full <- .ctx_tss_percent(ctx$species)
+  species.tss.full <- .m7_tss_percent(ctx$species)
   species.prevalence.value <- rowMeans(species.tss.full > 0)
   species.mean.value <- rowMeans(species.tss.full)
   keep.species <- species.prevalence.value > species.prevalence &
@@ -785,9 +785,9 @@ ProcessCtxData <- function(ctx, completeness = 0.9,
 
   # Build function abundance from the complete input taxonomy before applying
   # the independent species and module filters.
-  contribution <- .ctx_module7_contribution(ctx, completeness, completeness.cache)
+  contribution <- .m7_contribution(ctx, completeness, completeness.cache)
   raw.module.abundance.full <- contribution$module.abundance
-  module.tss.full <- .ctx_tss_percent(raw.module.abundance.full)
+  module.tss.full <- .m7_tss_percent(raw.module.abundance.full)
   module.prevalence.value <- rowMeans(module.tss.full > 0)
   module.mean.value <- rowMeans(module.tss.full)
   keep.modules <- module.prevalence.value > module.prevalence &
@@ -856,8 +856,8 @@ ProcessCtxData <- function(ctx, completeness = 0.9,
   module.info <- ctx$module.info[
     match(retained.modules, ctx$module.info$id), , drop = FALSE
   ]
-  species.log2 <- .ctx_log2_tss(filtered.ctx$species)
-  module.log2 <- .ctx_log2_tss(module.tss)
+  species.log2 <- .m7_log2_tss(filtered.ctx$species)
+  module.log2 <- .m7_log2_tss(module.tss)
   filter.summary <- data.frame(
     feature = c("Species/MSPs", "Modules"),
     before = c(nrow(ctx$species), nrow(ctx$modules)),
@@ -897,13 +897,13 @@ ProcessCtxData <- function(ctx, completeness = 0.9,
   result
 }
 
-.ctx_base_data <- function(x) {
+.m7_base_data <- function(x) {
   if (inherits(x, "ctx_processed")) return(x$ctx)
   if (inherits(x, "ctx_data")) return(x)
   stop("Expected a ctx_data or ctx_processed object.")
 }
 
-.ctx_contribution_for <- function(x, threshold = 0.9, modules = NULL) {
+.m7_contribution_for <- function(x, threshold = 0.9, modules = NULL) {
   if (inherits(x, "ctx_processed")) {
     contribution <- x$contribution
     available <- rownames(contribution$module.abundance)
@@ -923,11 +923,11 @@ ProcessCtxData <- function(ctx, completeness = 0.9,
     ]
     return(contribution)
   }
-  ComputeModuleContribution(x, threshold, modules)
+  M7ComputeContribution(x, threshold, modules)
 }
 
-.ctx_group_vector <- function(ctx, group, group.levels = NULL) {
-  ctx <- .ctx_base_data(ctx)
+.m7_group_vector <- function(ctx, group, group.levels = NULL) {
+  ctx <- .m7_base_data(ctx)
   samples <- colnames(ctx$species)
   if (is.character(group) && length(group) == 1 && !is.null(ctx$metadata) &&
       group %in% colnames(ctx$metadata)) {
@@ -963,8 +963,8 @@ ProcessCtxData <- function(ctx, completeness = 0.9,
 
 #' Compute the carrier-species shift between two groups
 #'
-#' @param ctx A full-catalogue object returned by [ReadCtxBundle()] or a processed
-#' object returned by [ProcessCtxData()]. For processed input, its selected threshold,
+#' @param ctx A full-catalogue object returned by [M7ReadMeteor2Bundle()] or a processed
+#' object returned by [M7ProcessMeteor2Data()]. For processed input, its selected threshold,
 #' filters and normalization are retained.
 #' @param module One module ID.
 #' @param group A metadata column name, or a group vector named by sample.
@@ -973,11 +973,11 @@ ProcessCtxData <- function(ctx, completeness = 0.9,
 #' @return One row per carrier species with its mean contribution in both groups and
 #' the contribution shift from group A to group B.
 #' @export
-ComputeContributionShift <- function(ctx, module, group, threshold = 0.9, group.levels = NULL) {
+M7ComputeContributionShift <- function(ctx, module, group, threshold = 0.9, group.levels = NULL) {
   if (length(module) != 1) stop("module must be one module ID.")
-  base.ctx <- .ctx_base_data(ctx)
-  groups <- .ctx_group_vector(ctx, group, group.levels)
-  contribution <- .ctx_contribution_for(ctx, threshold, module)
+  base.ctx <- .m7_base_data(ctx)
+  groups <- .m7_group_vector(ctx, group, group.levels)
+  contribution <- .m7_contribution_for(ctx, threshold, module)
   x <- contribution$contributions
   species <- unique(x$msp_name)
   means <- matrix(0, nrow = length(species), ncol = 2,
@@ -1013,17 +1013,17 @@ ComputeContributionShift <- function(ctx, module, group, threshold = 0.9, group.
 
 #' Compute functional redundancy of module carriers
 #'
-#' @param ctx A full-catalogue object returned by [ReadCtxBundle()] or a processed
-#' object returned by [ProcessCtxData()]. For processed input, its selected threshold,
+#' @param ctx A full-catalogue object returned by [M7ReadMeteor2Bundle()] or a processed
+#' object returned by [M7ProcessMeteor2Data()]. For processed input, its selected threshold,
 #' filters and normalization are retained.
 #' @param threshold Module completeness threshold from 0 to 1.
 #' @param modules Optional module IDs to retain.
 #' @return A data frame with module, sample, carrier count and Shannon diversity of
 #' positive species contributions.
 #' @export
-ComputeFunctionalRedundancy <- function(ctx, threshold = 0.9, modules = NULL) {
-  base.ctx <- .ctx_base_data(ctx)
-  contribution <- .ctx_contribution_for(ctx, threshold, modules)
+M7ComputeRedundancy <- function(ctx, threshold = 0.9, modules = NULL) {
+  base.ctx <- .m7_base_data(ctx)
+  contribution <- .m7_contribution_for(ctx, threshold, modules)
   module.ids <- rownames(contribution$module.abundance)
   sample.ids <- colnames(contribution$module.abundance)
   result <- expand.grid(
@@ -1057,10 +1057,30 @@ ComputeFunctionalRedundancy <- function(ctx, threshold = 0.9, modules = NULL) {
   result
 }
 
-# Fit one of the site-supported compositional or covariate-adjusted models on a
-# Module 7 feature-by-sample abundance matrix.
-.ctx_covariate_da <- function(abundance, metadata, group, group.levels,
-                              method, covariates = NULL, min.replicates = 2) {
+############ Module 7 differential abundance: LinDA, ANCOM-BC2, MaAsLin2 ############
+# Functions named .m7_da_*. They fit the same models, with the same settings, as the Multiple Regression page
+# (PerformLinDA, PerformANCOMBC2, .perform.my.maaslin in general_anal.R and utils_maaslin.R):
+#   .m7_da_run      checks the method and calls the three steps below
+#   .m7_da_prepare  aligns samples, builds the model terms, checks groups and covariates
+#   .m7_da_linda / .m7_da_ancombc2 / .m7_da_maaslin2   one fit each, returning the shared columns
+#   .m7_da_finish   the result table M7PerformModuleDA and M7PerformHumannDA return
+# The abundances are analysed as they are: never rounded or scaled. Whole numbers are read as counts; anything else
+# (Meteor2 and HUMAnN abundances are almost always fractions) as relative abundances, the way the Multiple
+# Regression page reads a table uploaded as Normalized data.
+.m7_da_methods <- c("linda", "ancombc2", "maaslin2")
+
+.m7_da_run <- function(abundance, metadata, group, group.levels, method,
+                        covariates = NULL, min.replicates = 2) {
+  if (!method %in% .m7_da_methods) stop("Unsupported covariate-adjusted differential abundance method.")
+  prep <- .m7_da_prepare(abundance, metadata, group, group.levels, covariates, min.replicates)
+  fit <- switch(method,
+                linda = .m7_da_linda(prep),
+                ancombc2 = .m7_da_ancombc2(prep),
+                maaslin2 = .m7_da_maaslin2(prep))
+  .m7_da_finish(prep, fit, method)
+}
+
+.m7_da_prepare <- function(abundance, metadata, group, group.levels, covariates, min.replicates) {
   if (is.null(metadata) || !group %in% names(metadata)) {
     stop("The selected group column is not available in the metadata.")
   }
@@ -1083,10 +1103,10 @@ ComputeFunctionalRedundancy <- function(ctx, threshold = 0.9, modules = NULL) {
   abundance <- abundance[, samples, drop = FALSE]
   metadata <- metadata[samples, , drop = FALSE]
   keep <- as.character(metadata[[group]]) %in% group.levels
-  model.columns <- unique(c(group, covariates))
-  keep <- keep & stats::complete.cases(metadata[, model.columns, drop = FALSE])
+  keep <- keep & stats::complete.cases(metadata[, unique(c(group, covariates)), drop = FALSE])
   abundance <- abundance[, keep, drop = FALSE]
   metadata <- metadata[keep, , drop = FALSE]
+  # the first level is the reference, so the effect is group.levels[2] relative to group.levels[1]
   metadata[[group]] <- factor(as.character(metadata[[group]]), levels = group.levels)
   for (variable in covariates) {
     if (is.character(metadata[[variable]]) || is.logical(metadata[[variable]])) {
@@ -1103,112 +1123,106 @@ ComputeFunctionalRedundancy <- function(ctx, threshold = 0.9, modules = NULL) {
          " complete samples after removing missing covariate values.")
   }
 
-  original.terms <- c(group, covariates)
-  safe.terms <- make.names(original.terms, unique = TRUE)
-  term.map <- stats::setNames(safe.terms, original.terms)
-  model.metadata <- metadata[, original.terms, drop = FALSE]
-  names(model.metadata) <- safe.terms
-  group.term <- unname(term.map[[group]])
-  covariate.terms <- unname(term.map[covariates])
-  target.terms <- setdiff(colnames(stats::model.matrix(stats::reformulate(group.term), model.metadata)), "(Intercept)")
-  if (length(target.terms) == 0) stop("The selected group has no estimable contrast.")
-  target.term <- target.terms[1]
-  fixed.terms <- c(group.term, covariate.terms)
-  formula <- stats::reformulate(fixed.terms)
+  # metadata names as model terms: syntactic, so they can be pasted into a formula
+  terms <- make.names(c(group, covariates), unique = TRUE)
+  meta <- metadata[, c(group, covariates), drop = FALSE]
+  names(meta) <- terms
+  list(abundance = abundance, meta = meta, group.levels = group.levels, group.counts = group.counts,
+       group.term = terms[1], fixed.terms = terms,
+       # the coefficient of the comparison, named as the model matrix names it (group term + compared level)
+       target = colnames(stats::model.matrix(stats::reformulate(terms[1]), meta))[2],
+       is.count = .is.whole(abundance))
+}
 
-  if (method == "linda") {
-    fit <- .linda_core(abundance, model.metadata, formula = formula,
-                       prev.cut = 0, lib.cut = 1, winsor.quan = 0.97)
-    term <- intersect(target.terms, fit$variables)
-    if (length(term) == 0) stop("LinDA did not return the selected group contrast.")
-    estimates <- fit$output[[term[1]]]
-    feature.ids <- rownames(estimates)
-    estimate <- estimates$log2FoldChange
-    stderr <- estimates$lfcSE
-    statistic <- estimates$stat
-    p.value <- estimates$pvalue
-    fdr <- estimates$padj
-  } else if (method == "ancombc2") {
-    fit <- .ancombc2_core(
-      round(abundance), model.metadata, paste(fixed.terms, collapse = " + "),
-      group = group.term, alpha = 0.05, prv.cut = 0, lib.cut = 1, pseudo_sens = FALSE
-    )
-    if (is.null(fit)) stop("ANCOM-BC2 could not fit this model. Check that it is installed and the data support the selected covariates.")
-    candidate.terms <- sub("^lfc_", "", grep("^lfc_", names(fit$res), value = TRUE))
-    term <- intersect(target.terms, candidate.terms)
-    if (length(term) == 0) stop("ANCOM-BC2 did not return the selected group contrast.")
-    term <- term[1]
-    feature.ids <- as.character(fit$res$taxon)
-    estimate <- fit$res[[paste0("lfc_", term)]] / log(2)
-    stderr <- fit$res[[paste0("se_", term)]] / log(2)
-    statistic <- fit$res[[paste0("W_", term)]]
-    p.value <- fit$res[[paste0("p_", term)]]
-    fdr <- fit$res[[paste0("q_", term)]]
-  } else if (method == "maaslin2") {
-    if (!exists(".prepare.maaslin2", mode = "function")) {
-      .load.scripts.on.demand("utils_maaslin.Rc")
-    }
-    refs <- vapply(fixed.terms, function(variable) {
-      value <- model.metadata[[variable]]
-      if (is.factor(value) && nlevels(value) > 1) paste(variable, levels(value)[1], sep = ",") else ""
-    }, character(1))
-    reference <- paste(refs[nzchar(refs)], collapse = ";")
-    maaslin.data <- as.data.frame(t(abundance), check.names = FALSE)
-    original.features <- rownames(abundance)
-    clean.features <- make.names(original.features, unique = TRUE)
-    colnames(maaslin.data) <- clean.features
-    feature.map <- stats::setNames(original.features, clean.features)
-    had.maaslin.para <- exists("maaslin.para", envir = .GlobalEnv, inherits = FALSE)
-    previous.maaslin.para <- if (had.maaslin.para) get("maaslin.para", envir = .GlobalEnv) else NULL
-    on.exit({
-      if (had.maaslin.para) {
-        assign("maaslin.para", previous.maaslin.para, envir = .GlobalEnv)
-      } else if (exists("maaslin.para", envir = .GlobalEnv, inherits = FALSE)) {
-        rm("maaslin.para", envir = .GlobalEnv)
-      }
-    }, add = TRUE)
-    maaslin.para <<- list(
-      input_data = maaslin.data, input_metadata = model.metadata,
-      fixed_effects = fixed.terms, reference = reference,
-      max_significance = 1, min_abundance = 0, min_prevalence = 0,
-      min_variance = 0, normalization = "NONE", transform = "NONE"
-    )
-    previous.directory <- getwd()
-    working.directory <- tempfile("module7-maaslin-")
-    dir.create(working.directory, recursive = TRUE)
-    on.exit({
-      setwd(previous.directory)
-      unlink(working.directory, recursive = TRUE)
-    }, add = TRUE)
-    setwd(working.directory)
-    .prepare.maaslin2(
-      case = 1, input_data = maaslin.data, input_metadata = model.metadata,
-      normalization = "NONE", transform = "NONE", analysis_method = "LM",
-      max_significance = 1, min_abundance = 0, min_prevalence = 0,
-      min_variance = 0, standardize = FALSE, cores = 1, reference = reference
-    )
-    output <- ov_qs_read("dat.in.qs")$my.res$results
-    if (is.null(output) || nrow(output) == 0) stop("MaAsLin2 returned no feature results.")
-    output <- output[output$metadata == group.term & output$value == group.levels[2], , drop = FALSE]
-    feature.ids <- unname(feature.map[as.character(output$feature)])
-    estimate <- output$coef
-    stderr <- output$stderr
-    statistic <- estimate / stderr
-    p.value <- output$pval
-    fdr <- output$qval
-  } else {
-    stop("Unsupported covariate-adjusted differential abundance method.")
+# Each fit returns data.frame(feature, log2FoldChange, lfcSE, stat, pvalue, padj), the columns .cov_da_finish reads.
+.m7_da_coef <- function(out, label) {
+  if (is.null(out) || nrow(out) == 0) stop(label, " did not return the selected group contrast.")
+  data.frame(feature = rownames(out), log2FoldChange = out$log2FoldChange, lfcSE = out$lfcSE,
+             stat = out$stat, pvalue = out$pvalue, padj = out$padj, stringsAsFactors = FALSE)
+}
+
+# As PerformLinDA: formula as text, winsorised at 0.97, no prevalence cut; counts as type "count" with a library-size
+# cut of 1, relative abundances as type "proportion" with no cut (.linda.input).
+.m7_da_linda <- function(prep) {
+  formula <- paste0("~", paste(prep$fixed.terms, collapse = "+"))
+  type <- if (prep$is.count) "count" else "proportion"
+  fit <- .linda_core(prep$abundance, prep$meta, formula = formula, type = type,
+                     prev.cut = 0, lib.cut = if (prep$is.count) 1 else 0, winsor.quan = 0.97)
+  term <- intersect(prep$target, fit$variables)
+  .m7_da_coef(if (length(term)) fit$output[[term]] else NULL, "LinDA")
+}
+
+# As PerformANCOMBC2, which models read counts: a table that is not whole numbers is refused, never rounded.
+.m7_da_ancombc2 <- function(prep) {
+  if (!prep$is.count) {
+    stop("ANCOM-BC2 models read counts, and these abundances are not whole numbers ",
+         "(Meteor2 and HUMAnN report relative abundances). Use LinDA, MaAsLin2, the Wilcoxon test or the t-test instead.")
   }
+  fit <- .ancombc2_core(prep$abundance, prep$meta, paste(prep$fixed.terms, collapse = " + "),
+                        group = prep$group.term, alpha = 0.05)
+  if (is.null(fit)) {
+    stop("ANCOM-BC2 could not fit this model. Check that it is installed and the data support the selected covariates.")
+  }
+  .m7_da_coef(.ancombc2_coef(fit$res, prep$target), "ANCOM-BC2")
+}
 
+# As .perform.my.maaslin: a linear model; counts are TSS-normalised and log-transformed, relative abundances are
+# taken as they are. The first level of each factor is its reference. .prepare.maaslin2 reads its settings from the
+# global maaslin.para and writes dat.in.qs to the working folder, so both are set for the call and restored after it.
+.m7_da_maaslin2 <- function(prep) {
+  if (!exists(".prepare.maaslin2", mode = "function")) .load.scripts.on.demand("utils_maaslin.Rc")
+  norm <- if (prep$is.count) "TSS" else "NONE"
+  trans <- if (prep$is.count) "LOG" else "NONE"
+  refs <- vapply(prep$fixed.terms, function(term) {
+    value <- prep$meta[[term]]
+    if (is.factor(value)) paste(term, levels(value)[1], sep = ",") else ""
+  }, character(1))
+  reference <- paste(refs[nzchar(refs)], collapse = ";")
+  data <- as.data.frame(t(prep$abundance), check.names = FALSE)
+  features <- colnames(data)
+  colnames(data) <- make.names(features, unique = TRUE)
+  feature.map <- stats::setNames(features, colnames(data))
+
+  had.para <- exists("maaslin.para", envir = .GlobalEnv, inherits = FALSE)
+  old.para <- if (had.para) get("maaslin.para", envir = .GlobalEnv) else NULL
+  old.dir <- getwd()
+  work.dir <- tempfile("module7-maaslin-")
+  dir.create(work.dir, recursive = TRUE)
+  on.exit({
+    setwd(old.dir)
+    unlink(work.dir, recursive = TRUE)
+    if (had.para) assign("maaslin.para", old.para, envir = .GlobalEnv)
+    else if (exists("maaslin.para", envir = .GlobalEnv, inherits = FALSE)) rm("maaslin.para", envir = .GlobalEnv)
+  }, add = TRUE)
+  assign("maaslin.para", list(
+    input_data = data, input_metadata = prep$meta, fixed_effects = prep$fixed.terms, reference = reference,
+    max_significance = 0.05, min_abundance = 0, min_prevalence = 0, min_variance = 0,
+    normalization = norm, transform = trans
+  ), envir = .GlobalEnv)
+  setwd(work.dir)
+  .prepare.maaslin2(case = 1, input_data = data, input_metadata = prep$meta, analysis_method = "LM",
+                    normalization = norm, transform = trans, max_significance = 0.05,
+                    min_abundance = 0, min_prevalence = 0, min_variance = 0, cores = 1, reference = reference)
+  res <- ov_qs_read("dat.in.qs")$my.res$results
+  if (is.null(res) || nrow(res) == 0) stop("MaAsLin2 returned no feature results.")
+  res <- res[res$metadata == prep$group.term & res$value == prep$group.levels[2], , drop = FALSE]
+  out <- data.frame(log2FoldChange = res$coef, lfcSE = res$stderr, stat = res$coef / res$stderr,
+                    pvalue = res$pval, padj = res$qval,
+                    row.names = make.unique(unname(feature.map[as.character(res$feature)])))
+  .m7_da_coef(out, "MaAsLin2")
+}
+
+.m7_da_finish <- function(prep, fit, method) {
   result <- data.frame(
-    feature_id = feature.ids, group_a = group.levels[1], group_b = group.levels[2],
-    n_a = unname(group.counts[1]), n_b = unname(group.counts[2]),
-    estimate = estimate, stderr = stderr, statistic = statistic,
-    p.value = p.value, FDR = fdr, method = method, stringsAsFactors = FALSE
+    feature_id = fit$feature, group_a = prep$group.levels[1], group_b = prep$group.levels[2],
+    n_a = unname(prep$group.counts[1]), n_b = unname(prep$group.counts[2]),
+    estimate = fit$log2FoldChange, stderr = fit$lfcSE, statistic = fit$stat,
+    p.value = fit$pvalue, FDR = fit$padj, method = method, stringsAsFactors = FALSE
   )
   result <- result[!is.na(result$feature_id), , drop = FALSE]
   result <- result[order(result$FDR, result$p.value, na.last = TRUE), , drop = FALSE]
   rownames(result) <- NULL
+  attr(result, "input") <- if (prep$is.count) "counts" else "relative abundance"
   result
 }
 
@@ -1228,27 +1242,27 @@ ComputeFunctionalRedundancy <- function(ctx, threshold = 0.9, modules = NULL) {
 #' @return A `ctx_da` data frame with group summaries, effect, test statistic,
 #' p-value and adjusted p-value.
 #' @export
-PerformModuleDA <- function(x, group, method = c("wilcox", "t.test", "linda", "ancombc2", "maaslin2"),
+M7PerformModuleDA <- function(x, group, method = c("wilcox", "t.test", "linda", "ancombc2", "maaslin2"),
                             group.levels = NULL, covariates = NULL, min.replicates = 2,
                             p.adjust.method = "BH", threshold = 0.9) {
   method <- match.arg(method)
-  min.replicates <- .ctx_positive_integer(min.replicates, "min.replicates")
+  min.replicates <- .m7_positive_integer(min.replicates, "min.replicates")
   if (min.replicates < 2) {
     stop("min.replicates must be at least 2.")
   }
-  processed <- if (inherits(x, "ctx_processed")) x else ProcessCtxData(x, completeness = threshold)
+  processed <- if (inherits(x, "ctx_processed")) x else M7ProcessMeteor2Data(x, completeness = threshold)
   base.ctx <- processed$ctx
   if (method %in% c("linda", "ancombc2", "maaslin2")) {
     group.levels <- if (is.null(group.levels)) {
       values <- unique(as.character(base.ctx$metadata[[group]]))
       values[!is.na(values)]
     } else group.levels
-    return(.ctx_covariate_da(
+    return(.m7_da_run(
       processed$module.abundance, base.ctx$metadata, group, group.levels,
       method, covariates = covariates, min.replicates = min.replicates
     ))
   }
-  groups <- .ctx_group_vector(base.ctx, group, group.levels)
+  groups <- .m7_group_vector(base.ctx, group, group.levels)
   group.a <- names(groups$values)[groups$values == groups$levels[1]]
   group.b <- names(groups$values)[groups$values == groups$levels[2]]
   if (length(group.a) < min.replicates || length(group.b) < min.replicates) {
@@ -1313,18 +1327,18 @@ PerformModuleDA <- function(x, group, method = c("wilcox", "t.test", "linda", "a
 
 #' Export Module 7 result tables
 #'
-#' @param x A processed object returned by [ProcessCtxData()].
+#' @param x A processed object returned by [M7ProcessMeteor2Data()].
 #' @param out.dir Folder that receives the CSV files.
-#' @param differential Optional result from [PerformModuleDA()].
+#' @param differential Optional result from [M7PerformModuleDA()].
 #' @param shifts Optional contribution-shift data frame, or a list of such tables.
 #' @param redundancy Optional redundancy table. It is calculated from `x` when NULL.
 #' @param prefix Safe filename prefix.
 #' @return A named character vector of written CSV paths.
 #' @export
-ExportCtxResults <- function(x, out.dir, differential = NULL, shifts = NULL,
+M7ExportResults <- function(x, out.dir, differential = NULL, shifts = NULL,
                              redundancy = NULL, prefix = "module7") {
   if (!inherits(x, "ctx_processed")) {
-    stop("x must be an object returned by ProcessCtxData().")
+    stop("x must be an object returned by M7ProcessMeteor2Data().")
   }
   if (!is.character(prefix) || length(prefix) != 1 ||
       !grepl("^[A-Za-z0-9_.-]+$", prefix)) {
@@ -1343,7 +1357,7 @@ ExportCtxResults <- function(x, out.dir, differential = NULL, shifts = NULL,
     x$ctx$completeness$msp_name %in% rownames(x$species) &
       x$ctx$completeness$mod_id %in% rownames(x$module.abundance), , drop = FALSE
   ]
-  if (is.null(redundancy)) redundancy <- ComputeFunctionalRedundancy(x)
+  if (is.null(redundancy)) redundancy <- M7ComputeRedundancy(x)
   processing.parameters <- data.frame(
     parameter = c("completeness", "normalization", names(x$filters)),
     value = as.character(c(x$completeness, x$normalization, unlist(x$filters, use.names = FALSE))),
@@ -1376,7 +1390,7 @@ ExportCtxResults <- function(x, out.dir, differential = NULL, shifts = NULL,
   paths
 }
 
-.ctx_species_label <- function(ctx, ids) {
+.m7_species_label <- function(ctx, ids) {
   index <- match(ids, ctx$taxonomy$msp_name)
   label <- rep(NA_character_, length(ids))
   for (rank in c("species", "genus", "family")) {
@@ -1390,13 +1404,13 @@ ExportCtxResults <- function(x, out.dir, differential = NULL, shifts = NULL,
   paste0(label, " [", ids, "]")
 }
 
-.ctx_module_title <- function(ctx, module) {
+.m7_module_title <- function(ctx, module) {
   index <- match(module, ctx$module.info$id)
   name <- if (is.na(index) || !"name" %in% colnames(ctx$module.info)) NA_character_ else as.character(ctx$module.info$name[index])
   if (is.na(name) || !nzchar(name)) module else paste0(module, ": ", name)
 }
 
-.ctx_save_plot <- function(plot, file, width, height) {
+.m7_save_plot <- function(plot, file, width, height) {
   if (is.null(file)) return(invisible(plot))
   dir.create(dirname(file), recursive = TRUE, showWarnings = FALSE)
   ggplot2::ggsave(filename = file, plot = plot, width = width, height = height, dpi = 300, limitsize = FALSE)
@@ -1416,14 +1430,14 @@ ExportCtxResults <- function(x, out.dir, differential = NULL, shifts = NULL,
 #' @param width,height Image size in inches.
 #' @return A ggplot object.
 #' @export
-PlotModuleContribution <- function(x, module, group = NULL, group.levels = NULL,
+M7PlotContribution <- function(x, module, group = NULL, group.levels = NULL,
                                    threshold = 0.9, top.carriers = 10,
                                    file = NULL, width = 9, height = 6) {
   if (!requireNamespace("ggplot2", quietly = TRUE)) stop("ggplot2 is required.")
   if (length(module) != 1) stop("module must be one module ID.")
-  top.carriers <- .ctx_positive_integer(top.carriers, "top.carriers")
-  base.ctx <- .ctx_base_data(x)
-  contribution <- .ctx_contribution_for(x, threshold, module)
+  top.carriers <- .m7_positive_integer(top.carriers, "top.carriers")
+  base.ctx <- .m7_base_data(x)
+  contribution <- .m7_contribution_for(x, threshold, module)
   values <- contribution$contributions[
     contribution$contributions$contribution > 0, c("sample", "msp_name", "contribution"), drop = FALSE
   ]
@@ -1436,13 +1450,13 @@ PlotModuleContribution <- function(x, module, group = NULL, group.levels = NULL,
   values <- stats::aggregate(contribution ~ sample + carrier_id, values, sum)
   values$carrier <- values$carrier_id
   known <- values$carrier_id != "Other"
-  values$carrier[known] <- .ctx_species_label(base.ctx, values$carrier_id[known])
+  values$carrier[known] <- .m7_species_label(base.ctx, values$carrier_id[known])
   values$sample <- factor(values$sample, levels = colnames(base.ctx$species))
 
   plot <- ggplot2::ggplot(values, ggplot2::aes(x = sample, y = contribution, fill = carrier)) +
     ggplot2::geom_col(width = 0.85) +
     ggplot2::labs(
-      title = .ctx_module_title(base.ctx, module),
+      title = .m7_module_title(base.ctx, module),
       x = "Sample",
       y = if (inherits(x, "ctx_processed") && x$normalization == "relative") "Contribution (%)" else "Contribution",
       fill = "Carrier species"
@@ -1451,7 +1465,7 @@ PlotModuleContribution <- function(x, module, group = NULL, group.levels = NULL,
     ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 45, hjust = 1))
 
   if (!is.null(group)) {
-    groups <- .ctx_group_vector(base.ctx, group, group.levels)
+    groups <- .m7_group_vector(base.ctx, group, group.levels)
     values$group <- groups$values[as.character(values$sample)]
     values <- values[values$group %in% groups$levels, , drop = FALSE]
     values$group <- factor(values$group, levels = groups$levels)
@@ -1460,7 +1474,7 @@ PlotModuleContribution <- function(x, module, group = NULL, group.levels = NULL,
       ggplot2::geom_col(width = 0.85) +
       ggplot2::facet_grid(. ~ group, scales = "free_x", space = "free_x") +
       ggplot2::labs(
-        title = .ctx_module_title(base.ctx, module),
+        title = .m7_module_title(base.ctx, module),
         x = "Sample",
         y = if (inherits(x, "ctx_processed") && x$normalization == "relative") "Contribution (%)" else "Contribution",
         fill = "Carrier species"
@@ -1468,26 +1482,26 @@ PlotModuleContribution <- function(x, module, group = NULL, group.levels = NULL,
       ggplot2::theme_bw() +
       ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 45, hjust = 1))
   }
-  .ctx_save_plot(plot, file, width, height)
+  .m7_save_plot(plot, file, width, height)
   plot
 }
 
 #' Plot the carrier contribution shift for one module
 #'
-#' @param shift A table returned by [ComputeContributionShift()].
+#' @param shift A table returned by [M7ComputeContributionShift()].
 #' @param top.carriers Maximum number of carriers shown.
 #' @param file Optional image filename.
 #' @param width,height Image size in inches.
 #' @return A ggplot object.
 #' @export
-PlotContributionShift <- function(shift, top.carriers = 20, file = NULL,
+M7PlotContributionShift <- function(shift, top.carriers = 20, file = NULL,
                                   width = 8, height = 7) {
   if (!requireNamespace("ggplot2", quietly = TRUE)) stop("ggplot2 is required.")
   if (!is.data.frame(shift) || nrow(shift) == 0 ||
       !all(c("msp_name", "shift", "group_a", "group_b", "mean_a", "mean_b") %in% colnames(shift))) {
-    stop("shift must be a non-empty table returned by ComputeContributionShift().")
+    stop("shift must be a non-empty table returned by M7ComputeContributionShift().")
   }
-  top.carriers <- .ctx_positive_integer(top.carriers, "top.carriers")
+  top.carriers <- .m7_positive_integer(top.carriers, "top.carriers")
   ordered <- shift[order(abs(shift$shift), decreasing = TRUE), , drop = FALSE]
   shown <- utils::head(ordered, top.carriers)
   remainder <- if (nrow(ordered) > top.carriers) {
@@ -1535,7 +1549,7 @@ PlotContributionShift <- function(shift, top.carriers = 20, file = NULL,
       y = "Carrier species or group total",
       fill = "Shift direction"
     ) + ggplot2::theme_bw()
-  .ctx_save_plot(plot, file, width, height)
+  .m7_save_plot(plot, file, width, height)
   plot
 }
 
@@ -1551,15 +1565,15 @@ PlotContributionShift <- function(shift, top.carriers = 20, file = NULL,
 #' @param width,height Image size in inches.
 #' @return A ggplot object.
 #' @export
-PlotFunctionalRedundancy <- function(x, module, group,
+M7PlotRedundancy <- function(x, module, group,
                                      metric = c("carrier_count", "shannon"),
                                      group.levels = NULL, threshold = 0.9,
                                      file = NULL, width = 7.2, height = 7.2) {
   if (!requireNamespace("ggplot2", quietly = TRUE)) stop("ggplot2 is required.")
   metric <- match.arg(metric)
-  base.ctx <- .ctx_base_data(x)
-  redundancy <- ComputeFunctionalRedundancy(x, threshold, module)
-  groups <- .ctx_group_vector(base.ctx, group, group.levels)
+  base.ctx <- .m7_base_data(x)
+  redundancy <- M7ComputeRedundancy(x, threshold, module)
+  groups <- .m7_group_vector(base.ctx, group, group.levels)
   redundancy$group <- groups$values[redundancy$sample]
   redundancy <- redundancy[redundancy$group %in% groups$levels, , drop = FALSE]
   redundancy$value <- redundancy[[metric]]
@@ -1571,13 +1585,13 @@ PlotFunctionalRedundancy <- function(x, module, group,
     ggplot2::geom_boxplot(outlier.shape = NA, width = 0.6, alpha = 0.7) +
     ggplot2::geom_jitter(width = 0.12, size = 2) +
     ggplot2::labs(
-      title = .ctx_module_title(base.ctx, module),
+      title = .m7_module_title(base.ctx, module),
       x = "Group",
       y = if (metric == "carrier_count") "Number of carrier species" else "Shannon diversity of contributions"
     ) +
     ggplot2::theme_bw() +
     ggplot2::theme(legend.position = "none")
-  .ctx_save_plot(plot, file, width, height)
+  .m7_save_plot(plot, file, width, height)
   plot
 }
 
@@ -1596,17 +1610,17 @@ PlotFunctionalRedundancy <- function(x, module, group,
 #' @param width,height Image size in inches.
 #' @return A ggplot heatmap.
 #' @export
-PlotCompletenessHeatmap <- function(x, modules = NULL,
+M7PlotCompletenessHeatmap <- function(x, modules = NULL,
                                     mode = c("mean", "prevalence"),
                                     threshold = 0.9, top.species = 30,
                                     cluster = TRUE, file = NULL,
                                     width = 9, height = 8) {
   if (!requireNamespace("ggplot2", quietly = TRUE)) stop("ggplot2 is required.")
   mode <- match.arg(mode)
-  threshold <- .ctx_proportion(threshold, "threshold")
-  top.species <- .ctx_positive_integer(top.species, "top.species")
-  base.ctx <- .ctx_base_data(x)
-  contribution <- .ctx_contribution_for(x, threshold)
+  threshold <- .m7_proportion(threshold, "threshold")
+  top.species <- .m7_positive_integer(top.species, "top.species")
+  base.ctx <- .m7_base_data(x)
+  contribution <- .m7_contribution_for(x, threshold)
   abundance <- contribution$module.abundance
   if (is.null(modules)) {
     modules <- utils::head(rownames(abundance)[order(rowMeans(abundance), decreasing = TRUE)], 20)
@@ -1648,7 +1662,7 @@ PlotCompletenessHeatmap <- function(x, modules = NULL,
   col.order <- if (isTRUE(cluster)) safe.order(t(matrix.value)) else seq_len(ncol(matrix.value))
   matrix.value <- matrix.value[row.order, col.order, drop = FALSE]
 
-  species.labels <- .ctx_species_label(base.ctx, rownames(matrix.value))
+  species.labels <- .m7_species_label(base.ctx, rownames(matrix.value))
   module.names <- base.ctx$module.info$name[match(colnames(matrix.value), base.ctx$module.info$id)]
   module.names <- as.character(module.names)
   long.name <- !is.na(module.names) & nchar(module.names) > 42
@@ -1680,11 +1694,11 @@ PlotCompletenessHeatmap <- function(x, modules = NULL,
     ) +
     ggplot2::theme_bw() +
     ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 45, hjust = 1, size = 8))
-  .ctx_save_plot(plot, file, width, height)
+  .m7_save_plot(plot, file, width, height)
   plot
 }
 
-.ctx_module_abundance_matrix <- function(x) {
+.m7_module_abundance_matrix <- function(x) {
   if (inherits(x, "ctx_processed")) {
     matrix <- x$module.abundance
     info <- x$module.info
@@ -1713,13 +1727,13 @@ PlotCompletenessHeatmap <- function(x, modules = NULL,
 
 #' Build a Module 7 heatmap with MicrobiomeAnalyst's interactive renderer
 #'
-#' The input payload is produced by \code{BuildModule7HeatmapPayload}. This
+#' The input payload is produced by \code{M7BuildHeatmapPayload}. This
 #' adapter keeps Module 7's data and selection controls while using the same
 #' iheatmapr-to-Plotly rendering path as MicrobiomeAnalyst's clustering page.
 #' Samples are clustered within the selected metadata groups; without a group
 #' annotation, all samples are clustered together. Features are clustered
 #' within each module category when all module categories are shown.
-#' @param payload JSON string from \code{BuildModule7HeatmapPayload}.
+#' @param payload JSON string from \code{M7BuildHeatmapPayload}.
 #' @param table One of \code{"taxonomy"} or \code{"function"}.
 #' @param category Module category to show, or \code{"all"}.
 #' @param metadata.mode \code{"group"} or \code{"sample_id"}.
@@ -1728,7 +1742,7 @@ PlotCompletenessHeatmap <- function(x, modules = NULL,
 #' @param palette One of the Module 7 heatmap palettes.
 #' @return MicrobiomeAnalyst-compatible Plotly widget JSON.
 #' @export
-BuildModule7HeatmapWidget <- function(payload, table = "taxonomy",
+M7BuildHeatmapWidget <- function(payload, table = "taxonomy",
                                       category = "all",
                                       metadata.mode = "group",
                                       metadata.field = NULL,
@@ -2007,11 +2021,11 @@ BuildModule7HeatmapWidget <- function(payload, table = "taxonomy",
 }
 
 #' Plot a heatmap of retained module or pathway abundances
-PlotModuleAbundanceHeatmap <- function(x, top.features = 50, file = NULL,
+M7PlotModuleAbundanceHeatmap <- function(x, top.features = 50, file = NULL,
                                        width = 10, height = 8) {
   if (!requireNamespace("ggplot2", quietly = TRUE)) stop("ggplot2 is required.")
-  top.features <- .ctx_positive_integer(top.features, "top.features")
-  info <- .ctx_module_abundance_matrix(x)
+  top.features <- .m7_positive_integer(top.features, "top.features")
+  info <- .m7_module_abundance_matrix(x)
   mat <- info$matrix
   keep <- utils::head(rownames(mat)[order(rowMeans(mat), decreasing = TRUE)], top.features)
   mat <- mat[keep, , drop = FALSE]
@@ -2024,16 +2038,16 @@ PlotModuleAbundanceHeatmap <- function(x, top.features = 50, file = NULL,
     ggplot2::labs(title = "Module/pathway abundance", x = "Sample", y = "Module or pathway", fill = "Abundance") +
     ggplot2::theme_bw() +
     ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 45, hjust = 1))
-  .ctx_save_plot(plot, file, width, height)
+  .m7_save_plot(plot, file, width, height)
   plot
 }
 
 #' Plot stacked module or pathway abundance across samples
-PlotModuleAbundanceBars <- function(x, top.features = 12, file = NULL,
+M7PlotModuleAbundanceBars <- function(x, top.features = 12, file = NULL,
                                     width = 10, height = 6) {
   if (!requireNamespace("ggplot2", quietly = TRUE)) stop("ggplot2 is required.")
-  top.features <- .ctx_positive_integer(top.features, "top.features")
-  info <- .ctx_module_abundance_matrix(x)
+  top.features <- .m7_positive_integer(top.features, "top.features")
+  info <- .m7_module_abundance_matrix(x)
   mat <- info$matrix
   keep <- utils::head(rownames(mat)[order(rowMeans(mat), decreasing = TRUE)], top.features)
   long <- as.data.frame(as.table(mat[keep, , drop = FALSE]), stringsAsFactors = FALSE)
@@ -2045,12 +2059,12 @@ PlotModuleAbundanceBars <- function(x, top.features = 12, file = NULL,
     ggplot2::labs(title = "Top modules/pathways by sample and type", x = "Sample", y = "Abundance", fill = "Feature") +
     ggplot2::theme_bw() +
     ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 45, hjust = 1))
-  .ctx_save_plot(plot, file, width, height)
+  .m7_save_plot(plot, file, width, height)
   plot
 }
 
 #' Compute HUMAnN species-stratified contribution shifts between two groups
-ComputeHumannContributionShift <- function(x, feature, group, group.levels = NULL) {
+M7ComputeHumannContributionShift <- function(x, feature, group, group.levels = NULL) {
   if (!inherits(x, "humann_processed")) stop("x must be a processed HUMAnN object.")
   if (length(feature) != 1 || !feature %in% x$features$feature_id) stop("Choose one retained HUMAnN feature.")
   if (is.character(group) && length(group) == 1 && !is.null(x$metadata) && group %in% colnames(x$metadata)) {
@@ -2095,7 +2109,7 @@ ComputeHumannContributionShift <- function(x, feature, group, group.levels = NUL
 }
 
 #' Compute HUMAnN carrier count and Shannon diversity by pathway and sample
-ComputeHumannFunctionalRedundancy <- function(x, features = NULL) {
+M7ComputeHumannRedundancy <- function(x, features = NULL) {
   if (!inherits(x, "humann_processed")) stop("x must be a processed HUMAnN object.")
   if (is.null(features)) features <- unique(x$features$feature_id)
   result <- expand.grid(feature_id = features, sample = x$samples,
@@ -2121,12 +2135,12 @@ ComputeHumannFunctionalRedundancy <- function(x, features = NULL) {
 }
 
 #' Compare HUMAnN pathway or feature abundance between two groups
-PerformHumannFeatureDA <- function(x, group, method = c("wilcox", "t.test", "linda", "ancombc2", "maaslin2"),
+M7PerformHumannDA <- function(x, group, method = c("wilcox", "t.test", "linda", "ancombc2", "maaslin2"),
                                   group.levels = NULL, covariates = NULL, min.replicates = 2,
                                   p.adjust.method = "BH") {
   if (!inherits(x, "humann_processed")) stop("x must be a processed HUMAnN object.")
   method <- match.arg(method)
-  min.replicates <- .ctx_positive_integer(min.replicates, "min.replicates")
+  min.replicates <- .m7_positive_integer(min.replicates, "min.replicates")
   if (is.character(group) && length(group) == 1 && !is.null(x$metadata) && group %in% colnames(x$metadata)) {
     values <- x$metadata[[group]]
     names(values) <- rownames(x$metadata)
@@ -2152,9 +2166,9 @@ PerformHumannFeatureDA <- function(x, group, method = c("wilcox", "t.test", "lin
   if (length(samples.a) < min.replicates || length(samples.b) < min.replicates) {
     stop("Each group needs at least ", min.replicates, " samples for differential testing.")
   }
-  abundance <- .ctx_module_abundance_matrix(x)$matrix
+  abundance <- .m7_module_abundance_matrix(x)$matrix
   if (method %in% c("linda", "ancombc2", "maaslin2")) {
-    return(.ctx_covariate_da(
+    return(.m7_da_run(
       abundance, x$metadata, group, group.levels,
       method, covariates = covariates, min.replicates = min.replicates
     ))
@@ -2185,15 +2199,15 @@ PerformHumannFeatureDA <- function(x, group, method = c("wilcox", "t.test", "lin
 }
 
 #' Compare functional redundancy measures between two groups
-PerformFunctionalRedundancyDA <- function(x, feature, group,
+M7PerformRedundancyDA <- function(x, feature, group,
                                           metric = c("carrier_count", "shannon"),
                                           method = c("wilcox", "t.test"),
                                           group.levels = NULL) {
   metric <- match.arg(metric)
   method <- match.arg(method)
   if (inherits(x, "ctx_processed")) {
-    groups <- .ctx_group_vector(x, group, group.levels)
-    redundancy <- ComputeFunctionalRedundancy(x, modules = feature)
+    groups <- .m7_group_vector(x, group, group.levels)
+    redundancy <- M7ComputeRedundancy(x, modules = feature)
   } else if (inherits(x, "humann_processed")) {
     group.values <- if (is.character(group) && length(group) == 1 &&
                         !is.null(x$metadata) && group %in% colnames(x$metadata)) {
@@ -2214,7 +2228,7 @@ PerformFunctionalRedundancyDA <- function(x, feature, group,
       stop("Choose two groups present for every sample.")
     }
     groups <- list(values = group.values, levels = group.levels)
-    redundancy <- ComputeHumannFunctionalRedundancy(x, features = feature)
+    redundancy <- M7ComputeHumannRedundancy(x, features = feature)
     names(redundancy)[names(redundancy) == "feature_id"] <- "mod_id"
   } else stop("Expected processed Meteor2 or HUMAnN data.")
   redundancy <- redundancy[redundancy$mod_id == feature, , drop = FALSE]
@@ -2233,7 +2247,7 @@ PerformFunctionalRedundancyDA <- function(x, feature, group,
 }
 
 #' Plot sample-level PCoA from species or available HUMAnN strata
-PlotSpeciesDiversity <- function(x, group = NULL, file = NULL, width = 7, height = 6) {
+M7PlotSpeciesDiversity <- function(x, group = NULL, file = NULL, width = 7, height = 6) {
   if (!requireNamespace("ggplot2", quietly = TRUE)) stop("ggplot2 is required.")
   if (inherits(x, "ctx_processed")) {
     abundance <- x$species
@@ -2274,6 +2288,6 @@ PlotSpeciesDiversity <- function(x, group = NULL, file = NULL, width = 7, height
       ggplot2::geom_point(size = 3)
   }
   plot <- plot + ggplot2::labs(title = "Species-profile PCoA", x = "PCoA 1", y = "PCoA 2", color = "Group") + ggplot2::theme_bw()
-  .ctx_save_plot(plot, file, width, height)
+  .m7_save_plot(plot, file, width, height)
   plot
 }

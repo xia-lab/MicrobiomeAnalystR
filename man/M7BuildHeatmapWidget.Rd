@@ -1,13 +1,13 @@
-\name{BuildModule7HeatmapWidget}
-\alias{BuildModule7HeatmapWidget}
+\name{M7BuildHeatmapWidget}
+\alias{M7BuildHeatmapWidget}
 \title{Build an Interactive Module 7 Heatmap}
 \usage{
-BuildModule7HeatmapWidget(payload, table = "taxonomy", category = "all",
+M7BuildHeatmapWidget(payload, table = "taxonomy", category = "all",
   metadata.mode = "group", metadata.field = NULL,
   data.source = "norm", palette = "blackLight")
 }
 \arguments{
-  \item{payload}{JSON string produced by \code{BuildModule7HeatmapPayload}.}
+  \item{payload}{JSON string produced by \code{M7BuildHeatmapPayload}.}
   \item{table}{Either \code{"taxonomy"} or \code{"function"}.}
   \item{category}{Module category to display, or \code{"all"}.}
   \item{metadata.mode}{Use \code{"group"} or \code{"sample_id"} for sample labels.}

@@ -1,7 +1,7 @@
 context("Module 7: Meteor2 bundle and species-resolved module contributions")
 
 env <- new.env()
-suppressMessages(sys.source(testthat::test_path("../../R/ctx_function.R"), envir = env))
+suppressMessages(sys.source(testthat::test_path("../../R/m7_function.R"), envir = env))
 
 write_ctx_fixture <- function(light = FALSE, full.definitions = FALSE) {
   path <- tempfile("ctx_fixture_")
@@ -78,7 +78,7 @@ test_that("a Meteor2 folder is read with an automatically detected prefix", {
   path <- write_ctx_fixture()
   on.exit(unlink(path, recursive = TRUE), add = TRUE)
   metadata <- data.frame(sample = c("S2", "S1"), group = c("B", "A"))
-  ctx <- env$ReadCtxBundle(path, metadata)
+  ctx <- env$M7ReadMeteor2Bundle(path, metadata)
 
   expect_s3_class(ctx, "ctx_data")
   expect_equal(ctx$prefix, "small_human_gut")
@@ -95,8 +95,8 @@ test_that("a Meteor2 folder is read with an automatically detected prefix", {
 test_that("species contributions reproduce the Meteor2 module table", {
   path <- write_ctx_fixture()
   on.exit(unlink(path, recursive = TRUE), add = TRUE)
-  ctx <- env$ReadCtxBundle(path)
-  result <- env$ComputeModuleContribution(ctx, 0.9)
+  ctx <- env$M7ReadMeteor2Bundle(path)
+  result <- env$M7ComputeContribution(ctx, 0.9)
 
   expect_equal(result$module.abundance, ctx$modules, tolerance = 1e-12)
   expect_equal(result$meteor.max.abs.difference, 0)
@@ -107,7 +107,7 @@ test_that("species contributions reproduce the Meteor2 module table", {
 test_that("complete definitions name partial modules omitted from Meteor2's filtered output", {
   path <- write_ctx_fixture(full.definitions = TRUE)
   on.exit(unlink(path, recursive = TRUE), add = TRUE)
-  ctx <- env$ReadCtxBundle(path)
+  ctx <- env$M7ReadMeteor2Bundle(path)
 
   expect_equal(ctx$module.info["M3", "name"], "Third module")
   expect_equal(ctx$module.info["M3", "type"], "GBM")
@@ -118,8 +118,8 @@ test_that("complete definitions name partial modules omitted from Meteor2's filt
 test_that("the completeness threshold recalculates module abundance", {
   path <- write_ctx_fixture()
   on.exit(unlink(path, recursive = TRUE), add = TRUE)
-  ctx <- env$ReadCtxBundle(path)
-  result <- env$ComputeModuleContribution(ctx, 0.8)
+  ctx <- env$M7ReadMeteor2Bundle(path)
+  result <- env$M7ComputeContribution(ctx, 0.8)
 
   expect_equal(result$module.abundance["M1", ], c(S1 = 5, S2 = 5))
   expect_equal(result$module.abundance["M2", ], c(S1 = 0, S2 = 2))
@@ -131,13 +131,13 @@ test_that("contribution shift and redundancy use zero contributions correctly", 
   path <- write_ctx_fixture()
   on.exit(unlink(path, recursive = TRUE), add = TRUE)
   metadata <- data.frame(sample = c("S1", "S2"), group = c("A", "B"))
-  ctx <- env$ReadCtxBundle(path, metadata)
+  ctx <- env$M7ReadMeteor2Bundle(path, metadata)
 
-  shift <- env$ComputeContributionShift(ctx, "M1", "group")
+  shift <- env$M7ComputeContributionShift(ctx, "M1", "group")
   expect_equal(shift$shift[shift$msp_name == "msp_1"], -2)
   expect_equal(shift$shift[shift$msp_name == "msp_2"], 1)
 
-  redundancy <- env$ComputeFunctionalRedundancy(ctx)
+  redundancy <- env$M7ComputeRedundancy(ctx)
   m1.s1 <- redundancy[redundancy$mod_id == "M1" & redundancy$sample == "S1", ]
   m2.s1 <- redundancy[redundancy$mod_id == "M2" & redundancy$sample == "S1", ]
   expect_equal(m1.s1$carrier_count, 2)
@@ -149,9 +149,9 @@ test_that("contribution shift and redundancy use zero contributions correctly", 
 test_that("a light Meteor2 catalogue is identified and cannot run Module 7", {
   path <- write_ctx_fixture(light = TRUE)
   on.exit(unlink(path, recursive = TRUE), add = TRUE)
-  ctx <- env$ReadCtxBundle(path)
+  ctx <- env$M7ReadMeteor2Bundle(path)
 
   expect_false(ctx$module7.available)
   expect_null(ctx$modules)
-  expect_error(env$ComputeModuleContribution(ctx), "full Meteor2 catalogue")
+  expect_error(env$M7ComputeContribution(ctx), "full Meteor2 catalogue")
 })

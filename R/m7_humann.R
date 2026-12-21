@@ -4,7 +4,7 @@
 ### Reads HUMAnN gene-family and pathway tables without changing HUMAnN values.
 ### Community totals and species-stratified rows are retained separately.
 
-.humann_bundle_files <- function(bundle) {
+.m7_humann_bundle_files <- function(bundle) {
   if (!is.character(bundle) || length(bundle) != 1 || is.na(bundle) || !nzchar(bundle)) {
     stop("bundle must be one folder, ZIP file, or HUMAnN TSV file.")
   }
@@ -44,7 +44,7 @@
   list(paths = paths, temporary = extract.dir)
 }
 
-.humann_table_key <- function(feature.type) {
+.m7_humann_table_key <- function(feature.type) {
   switch(feature.type,
     pathway_abundance = "pathway.abundance",
     gene_families = "gene.families",
@@ -53,7 +53,7 @@
   )
 }
 
-.humann_table_type <- function(path) {
+.m7_humann_table_type <- function(path) {
   name <- tolower(basename(path))
   if (grepl("(_[0-9]+)?_genefamilies([_-][[:alnum:]]+)*\\.tsv$", name, perl = TRUE)) {
     return("gene_families")
@@ -80,7 +80,7 @@
   ""
 }
 
-.humann_unit <- function(text, type) {
+.m7_humann_unit <- function(text, type) {
   if (type == "pathway_coverage") return("coverage")
   text <- toupper(text)
   if (grepl("CPM", text, fixed = TRUE)) return("CPM")
@@ -92,7 +92,7 @@
   "RPK"
 }
 
-.humann_sample_name <- function(column, path, type) {
+.m7_humann_sample_name <- function(column, path, type) {
   sample <- sub("_Abundance(?:-[[:alnum:]_-]+)?$", "", column,
                 ignore.case = TRUE, perl = TRUE)
   sample <- sub("^Abundance(?:-[[:alnum:]_-]+)?$", "", sample,
@@ -112,7 +112,7 @@
   base
 }
 
-.humann_read_one <- function(path, type) {
+.m7_humann_read_one <- function(path, type) {
   x <- tryCatch(
     utils::read.delim(
       path, check.names = FALSE, quote = "", comment.char = "",
@@ -133,7 +133,7 @@
   }
 
   value.columns <- colnames(x)[-1]
-  sample.names <- vapply(value.columns, .humann_sample_name, character(1),
+  sample.names <- vapply(value.columns, .m7_humann_sample_name, character(1),
                          path = path, type = type)
   if (any(!nzchar(sample.names)) || anyDuplicated(sample.names)) {
     stop(basename(path), " has empty or duplicate sample names.")
@@ -160,7 +160,7 @@
   storage.mode(abundance) <- "double"
 
   units <- vapply(value.columns, function(column) {
-    .humann_unit(paste(column, basename(path)), type)
+    .m7_humann_unit(paste(column, basename(path)), type)
   }, character(1))
   if (length(unique(units)) != 1) {
     stop(basename(path), " mixes abundance units across sample columns.")
@@ -168,9 +168,9 @@
   list(abundance = abundance, units = unique(units), file = basename(path))
 }
 
-.humann_merge_type <- function(paths, type) {
+.m7_humann_merge_type <- function(paths, type) {
   if (length(paths) == 0) return(NULL)
-  tables <- lapply(paths, .humann_read_one, type = type)
+  tables <- lapply(paths, .m7_humann_read_one, type = type)
   joined <- which(vapply(tables, function(x) ncol(x$abundance) > 1, logical(1)))
 
   if (length(joined) > 1) {
@@ -186,7 +186,7 @@
     } else {
       character(0)
     }
-    selected$features <- .humann_feature_map(rownames(selected$abundance))
+    selected$features <- .m7_humann_feature_map(rownames(selected$abundance))
     selected$validation <- messages
     return(selected)
   }
@@ -211,14 +211,14 @@
   }
   list(
     abundance = abundance,
-    features = .humann_feature_map(rownames(abundance)),
+    features = .m7_humann_feature_map(rownames(abundance)),
     units = units,
     files = vapply(tables, function(x) x$file, character(1)),
     validation = character(0)
   )
 }
 
-.humann_feature_map <- function(labels) {
+.m7_humann_feature_map <- function(labels) {
   pipe <- regexpr("|", labels, fixed = TRUE)
   stratified <- pipe > 0
   feature <- labels
@@ -246,18 +246,18 @@
   )
 }
 
-.humann_read_taxonomic_profile <- function(path) {
+.m7_humann_read_taxonomic_profile <- function(path) {
   if (is.null(path)) return(NULL)
   if (!is.character(path) || length(path) != 1 || is.na(path) || !file.exists(path)) {
     stop("MetaPhlAn species table does not exist.")
   }
-  x <- .ctx_read_table(path)
+  x <- .m7_read_table(path)
   if (ncol(x) < 2) {
     stop("MetaPhlAn species table must contain a taxon column and sample columns.")
   }
   id.column <- sub("^#", "", colnames(x)[1])
   colnames(x)[1] <- id.column
-  abundance <- .ctx_numeric_matrix(x, id.column, "MetaPhlAn species table")
+  abundance <- .m7_numeric_matrix(x, id.column, "MetaPhlAn species table")
   list(abundance = abundance, units = "relative abundance as supplied", file = basename(path))
 }
 
@@ -274,8 +274,8 @@
 #' @return A \code{humann_data} object containing feature-by-sample matrices for
 #' gene families, pathway abundance, and pathway coverage, feature maps, units,
 #' sample IDs, metadata, and validation messages.
-ReadHumannBundle <- function(bundle, metadata = NULL, taxonomic.profile = NULL) {
-  found <- .humann_bundle_files(bundle)
+M7ReadHumannBundle <- function(bundle, metadata = NULL, taxonomic.profile = NULL) {
+  found <- .m7_humann_bundle_files(bundle)
   if (!is.null(found$temporary)) {
     on.exit(unlink(found$temporary, recursive = TRUE, force = TRUE), add = TRUE)
   }
@@ -283,7 +283,7 @@ ReadHumannBundle <- function(bundle, metadata = NULL, taxonomic.profile = NULL) 
     stop("No TSV tables were found in ", bundle, ".")
   }
 
-  types <- vapply(found$paths, .humann_table_type, character(1))
+  types <- vapply(found$paths, .m7_humann_table_type, character(1))
   recognized <- found$paths[nzchar(types)]
   types <- types[nzchar(types)]
   if (length(recognized) == 0) {
@@ -294,7 +294,7 @@ ReadHumannBundle <- function(bundle, metadata = NULL, taxonomic.profile = NULL) 
     types, levels = c("gene_families", "pathway_abundance", "pathway_coverage")
   ))
   tables <- lapply(names(paths.by.type), function(type) {
-    .humann_merge_type(paths.by.type[[type]], type)
+    .m7_humann_merge_type(paths.by.type[[type]], type)
   })
   names(tables) <- names(paths.by.type)
   tables <- tables[!vapply(tables, is.null, logical(1))]
@@ -309,7 +309,7 @@ ReadHumannBundle <- function(bundle, metadata = NULL, taxonomic.profile = NULL) 
     tables$gene_families$abundance
   }
   required.samples <- colnames(primary)
-  taxonomic.profile <- .humann_read_taxonomic_profile(taxonomic.profile)
+  taxonomic.profile <- .m7_humann_read_taxonomic_profile(taxonomic.profile)
   if (!is.null(taxonomic.profile) &&
       !setequal(colnames(taxonomic.profile$abundance), required.samples)) {
     stop("MetaPhlAn and HUMAnN pathway tables must contain the same sample IDs.")
@@ -328,7 +328,7 @@ ReadHumannBundle <- function(bundle, metadata = NULL, taxonomic.profile = NULL) 
     sample.sets[[type]] <- colnames(tables[[type]]$abundance)
   }
 
-  metadata <- .ctx_read_metadata(metadata)
+  metadata <- .m7_read_metadata(metadata)
   if (!is.null(metadata)) {
     sample.sets$metadata <- rownames(metadata)
   }
@@ -378,23 +378,13 @@ ReadHumannBundle <- function(bundle, metadata = NULL, taxonomic.profile = NULL) 
   result
 }
 
-#' Read HUMAnN result tables for Module 7
-#'
-#' Compatibility name used by the Module 7 interface for the HUMAnN reader.
-#' @inheritParams ReadHumannBundle
-#' @return A \code{humann_data} object returned by \code{ReadHumannBundle()}.
-#' @export
-ReadHumannCtx <- function(bundle, metadata = NULL, taxonomic.profile = NULL) {
-  ReadHumannBundle(bundle, metadata = metadata, taxonomic.profile = taxonomic.profile)
-}
-
 #' Check HUMAnN tables before Module 7 analysis
 #'
-#' @param x An object returned by \code{ReadHumannBundle()}.
+#' @param x An object returned by \code{M7ReadHumannBundle()}.
 #' @return A \code{humann_check} object with a summary and one row per sample.
-ValidateHumannData <- function(x) {
+M7ValidateHumannData <- function(x) {
   if (!inherits(x, "humann_data")) {
-    stop("x must be an object returned by ReadHumannBundle().")
+    stop("x must be an object returned by M7ReadHumannBundle().")
   }
   table.names <- c("gene.families", "pathway.abundance", "pathway.coverage")
   table.labels <- c("Gene-family features", "Pathway features", "Pathway-coverage features")
@@ -481,27 +471,27 @@ ValidateHumannData <- function(x) {
 #' @param bundle A Meteor2 or HUMAnN results folder, ZIP archive, or supported TSV.
 #' @param source Either "Meteor2" or "HUMAnN".
 #' @param metadata Optional CSV/TSV metadata file or data frame.
-#' @return A source-specific object returned by ReadCtxBundle() or
-#' ReadHumannBundle().
-ReadModule7Data <- function(bundle, source = c("Meteor2", "HUMAnN"), metadata = NULL, taxonomic.profile = NULL) {
+#' @return A source-specific object returned by M7ReadMeteor2Bundle() or
+#' M7ReadHumannBundle().
+M7ReadData <- function(bundle, source = c("Meteor2", "HUMAnN"), metadata = NULL, taxonomic.profile = NULL) {
   source <- match.arg(source)
   if (identical(source, "Meteor2")) {
-    return(ReadCtxBundle(bundle, metadata = metadata))
+    return(M7ReadMeteor2Bundle(bundle, metadata = metadata))
   }
-  ReadHumannCtx(bundle, metadata = metadata, taxonomic.profile = taxonomic.profile)
+  M7ReadHumannBundle(bundle, metadata = metadata, taxonomic.profile = taxonomic.profile)
 }
 
 #' Validate data loaded for Module 7
 #'
-#' @param x An object returned by ReadModule7Data(), ReadCtxBundle(), or
-#' ReadHumannBundle().
+#' @param x An object returned by M7ReadData(), M7ReadMeteor2Bundle(), or
+#' M7ReadHumannBundle().
 #' @return A source-specific input summary and one row per sample.
-ValidateModule7Data <- function(x) {
+M7ValidateData <- function(x) {
   if (inherits(x, "ctx_data")) {
-    return(ValidateCtxData(x))
+    return(M7ValidateMeteor2Data(x))
   }
   if (inherits(x, "humann_data")) {
-    return(ValidateHumannData(x))
+    return(M7ValidateHumannData(x))
   }
   stop("x must be data read from Meteor2 or HUMAnN output.")
 }
@@ -513,17 +503,17 @@ ValidateModule7Data <- function(x) {
 #' and mean-abundance filters to community features, and retains separate TSS
 #' and log2(TSS + min(TSS)/2) matrices. Matching species-stratified rows are kept
 #' for contributor views; a supplied MetaPhlAn table is processed independently.
-ProcessHumannData <- function(x, feature.type = c("pathway_abundance", "gene_families"),
+M7ProcessHumannData <- function(x, feature.type = c("pathway_abundance", "gene_families"),
                              prevalence = 0, mean.abundance = 0,
                              normalization = c("none", "relative")) {
   if (!inherits(x, "humann_data")) {
-    stop("x must be an object returned by ReadHumannBundle().")
+    stop("x must be an object returned by M7ReadHumannBundle().")
   }
   feature.type <- match.arg(feature.type)
   normalization <- match.arg(normalization)
-  prevalence <- .ctx_proportion(prevalence, "prevalence")
-  mean.abundance <- .ctx_nonnegative(mean.abundance, "mean.abundance")
-  table <- x[[.humann_table_key(feature.type)]]
+  prevalence <- .m7_proportion(prevalence, "prevalence")
+  mean.abundance <- .m7_nonnegative(mean.abundance, "mean.abundance")
+  table <- x[[.m7_humann_table_key(feature.type)]]
   if (is.null(table)) {
     stop("The selected HUMAnN table was not supplied.")
   }
@@ -563,22 +553,22 @@ ProcessHumannData <- function(x, feature.type = c("pathway_abundance", "gene_fam
   filtered.features <- features[keep.rows, , drop = FALSE]
   community.rows <- !filtered.features$stratified
   filtered <- if (normalization == "relative") filtered.tss else filtered.raw
-  filtered.log2 <- .ctx_log2_tss(filtered.tss)
+  filtered.log2 <- .m7_log2_tss(filtered.tss)
   community.tss <- filtered.tss[community.rows, , drop = FALSE]
-  community.log2 <- .ctx_log2_tss(community.tss)
+  community.log2 <- .m7_log2_tss(community.tss)
 
   taxonomic.raw <- taxonomic.tss <- taxonomic.log2 <- NULL
   taxonomic.pseudocount <- NA_real_
   if (!is.null(x$taxonomic.profile)) {
     profile <- x$taxonomic.profile$abundance
-    profile.tss.full <- .ctx_tss_percent(profile)
+    profile.tss.full <- .m7_tss_percent(profile)
     profile.prevalence <- rowMeans(profile.tss.full > 0)
     profile.mean <- rowMeans(profile.tss.full)
     keep.taxa <- profile.prevalence > prevalence & profile.mean >= mean.abundance
     taxonomic.raw <- profile[keep.taxa, , drop = FALSE]
     taxonomic.tss <- profile.tss.full[keep.taxa, , drop = FALSE]
     if (nrow(taxonomic.tss) > 0) {
-      taxonomic.log2.result <- .ctx_log2_tss(taxonomic.tss)
+      taxonomic.log2.result <- .m7_log2_tss(taxonomic.tss)
       taxonomic.log2 <- taxonomic.log2.result$matrix
       taxonomic.pseudocount <- taxonomic.log2.result$pseudocount
     } else {
@@ -625,7 +615,7 @@ ProcessHumannData <- function(x, feature.type = c("pathway_abundance", "gene_fam
 
 #' Process Module 7 data from either supported source
 #'
-#' @param x Meteor2 or HUMAnN data returned by ReadModule7Data().
+#' @param x Meteor2 or HUMAnN data returned by M7ReadData().
 #' @param completeness Meteor2 module completeness threshold.
 #' @param prevalence Minimum feature prevalence for HUMAnN, or species/module
 #' prevalence for Meteor2.
@@ -634,8 +624,8 @@ ProcessHumannData <- function(x, feature.type = c("pathway_abundance", "gene_fam
 #' @param normalization Either none or relative.
 #' @param feature.type HUMAnN table to process.
 #' @param completeness.cache Optional Meteor2 cache from
-#' [PrepareModule7Completeness()].
-ProcessModule7Data <- function(x, completeness = 0.9,
+#' [M7PrepareCompleteness()].
+M7ProcessData <- function(x, completeness = 0.9,
                                species.prevalence = 0, species.mean.abundance = 0,
                                module.prevalence = 0, module.mean.abundance = 0,
                                feature.prevalence = 0, feature.mean.abundance = 0,
@@ -643,7 +633,7 @@ ProcessModule7Data <- function(x, completeness = 0.9,
                                feature.type = "pathway_abundance",
                                completeness.cache = NULL) {
   if (inherits(x, "ctx_data")) {
-    return(ProcessCtxData(
+    return(M7ProcessMeteor2Data(
       x, completeness = completeness,
       species.prevalence = species.prevalence,
       module.prevalence = module.prevalence,
@@ -654,7 +644,7 @@ ProcessModule7Data <- function(x, completeness = 0.9,
     ))
   }
   if (inherits(x, "humann_data")) {
-    return(ProcessHumannData(
+    return(M7ProcessHumannData(
       x, feature.type = feature.type,
       prevalence = feature.prevalence,
       mean.abundance = feature.mean.abundance,
@@ -667,39 +657,39 @@ ProcessModule7Data <- function(x, completeness = 0.9,
 #' Preview the remaining feature counts for the Module 7 processing steps
 #'
 #' Counts use the same TSS, completeness, prevalence, and mean-abundance rules
-#' as [ProcessModule7Data()], without replacing or modifying the input object.
+#' as [M7ProcessData()], without replacing or modifying the input object.
 #' For Meteor2, module abundance is recalculated at the selected completeness
 #' threshold before prevalence and mean-abundance filters are applied.
-#' @param x Meteor2 or HUMAnN data returned by ReadModule7Data().
+#' @param x Meteor2 or HUMAnN data returned by M7ReadData().
 #' @param completeness Meteor2 module completeness threshold.
 #' @param prevalence Minimum prevalence fraction.
 #' @param mean.abundance Minimum mean TSS percentage.
 #' @param feature.type HUMAnN table to summarize.
 #' @param completeness.cache Optional Meteor2 cache from
-#' [PrepareModule7Completeness()].
+#' [M7PrepareCompleteness()].
 #' @return Named integer counts for input and retained taxa and functional features.
 #' @export
-PreviewModule7FilterCounts <- function(x, completeness = 0.9, prevalence = 0,
+M7PreviewFilterCounts <- function(x, completeness = 0.9, prevalence = 0,
                                        mean.abundance = 0,
                                        feature.type = "pathway_abundance",
                                        completeness.cache = NULL) {
-  completeness <- .ctx_proportion(completeness, "completeness")
-  prevalence <- .ctx_proportion(prevalence, "prevalence")
-  mean.abundance <- .ctx_nonnegative(mean.abundance, "mean.abundance")
+  completeness <- .m7_proportion(completeness, "completeness")
+  prevalence <- .m7_proportion(prevalence, "prevalence")
+  mean.abundance <- .m7_nonnegative(mean.abundance, "mean.abundance")
 
   if (inherits(x, "ctx_data")) {
     module.abundance <- if (is.null(completeness.cache)) {
-      ComputeModuleContribution(x, threshold = completeness)$module.abundance
+      M7ComputeContribution(x, threshold = completeness)$module.abundance
     } else {
-      if (!.ctx_module7_cache_matches(x, completeness, completeness.cache)) {
+      if (!.m7_cache_matches(x, completeness, completeness.cache)) {
         stop("The cached module abundance does not match this dataset and completeness threshold.")
       }
       completeness.cache$module.abundance
     }
-    module.tss <- .ctx_tss_percent(module.abundance)
+    module.tss <- .m7_tss_percent(module.abundance)
     module.keep <- rowMeans(module.tss > 0) > prevalence &
       rowMeans(module.tss) >= mean.abundance
-    species.tss <- .ctx_tss_percent(x$species)
+    species.tss <- .m7_tss_percent(x$species)
     species.keep <- rowMeans(species.tss > 0) > prevalence &
       rowMeans(species.tss) >= mean.abundance
     return(c(
@@ -714,7 +704,7 @@ PreviewModule7FilterCounts <- function(x, completeness = 0.9, prevalence = 0,
 
   if (inherits(x, "humann_data")) {
     feature.type <- match.arg(feature.type, c("pathway_abundance", "gene_families"))
-    table <- x[[.humann_table_key(feature.type)]]
+    table <- x[[.m7_humann_table_key(feature.type)]]
     if (is.null(table)) stop("The selected HUMAnN table was not supplied.")
     features <- table$features
     community <- !features$stratified & !features$special
@@ -736,7 +726,7 @@ PreviewModule7FilterCounts <- function(x, completeness = 0.9, prevalence = 0,
 
     taxa.total <- taxa.retained <- 0L
     if (!is.null(x$taxonomic.profile)) {
-      taxonomic.tss <- .ctx_tss_percent(x$taxonomic.profile$abundance)
+      taxonomic.tss <- .m7_tss_percent(x$taxonomic.profile$abundance)
       taxa.total <- nrow(taxonomic.tss)
       taxa.retained <- sum(rowMeans(taxonomic.tss > 0) > prevalence &
         rowMeans(taxonomic.tss) >= mean.abundance)
@@ -754,7 +744,7 @@ PreviewModule7FilterCounts <- function(x, completeness = 0.9, prevalence = 0,
   stop("x must be data read from Meteor2 or HUMAnN output.")
 }
 
-.ctx_heatmap_short_label <- function(value, width = 52L) {
+.m7_heatmap_short_label <- function(value, width = 52L) {
   value <- as.character(value)
   ifelse(nchar(value, type = "width") > width,
          paste0(substr(value, 1L, width - 3L), "..."), value)
@@ -771,7 +761,7 @@ PreviewModule7FilterCounts <- function(x, completeness = 0.9, prevalence = 0,
 #' @param max.width Maximum displayed label width before adding an ellipsis.
 #' @return A data frame with `id`, short `label`, and full `full_name` columns.
 #' @export
-FormatModule7TaxonNames <- function(taxon.ids, taxonomy = NULL, max.width = 52L) {
+M7FormatTaxonNames <- function(taxon.ids, taxonomy = NULL, max.width = 52L) {
   ids <- as.character(taxon.ids)
   ids[is.na(ids) | !nzchar(ids)] <- "Unknown taxon"
   if (!is.numeric(max.width) || length(max.width) != 1 || is.na(max.width) || max.width < 8) {
@@ -847,14 +837,14 @@ FormatModule7TaxonNames <- function(taxon.ids, taxonomy = NULL, max.width = 52L)
 
   data.frame(
     id = ids,
-    label = .ctx_heatmap_short_label(display.names, width = as.integer(max.width)),
+    label = .m7_heatmap_short_label(display.names, width = as.integer(max.width)),
     full_name = full.names,
     stringsAsFactors = FALSE,
     check.names = FALSE
   )
 }
 
-.ctx_heatmap_features <- function(ids, full.names, raw, normalized, types = NULL,
+.m7_heatmap_features <- function(ids, full.names, raw, normalized, types = NULL,
                                   axis.names = full.names, label.width = 52L) {
   ids <- as.character(ids)
   full.names <- as.character(full.names)
@@ -869,7 +859,7 @@ FormatModule7TaxonNames <- function(taxon.ids, taxonomy = NULL, max.width = 52L)
   if (is.null(types)) types <- rep("", length(ids))
   types <- as.character(types)
   lapply(seq_along(ids), function(i) list(
-    label = .ctx_heatmap_short_label(axis.names[i], width = label.width),
+    label = .m7_heatmap_short_label(axis.names[i], width = label.width),
     name = full.names[i],
     type = types[i],
     raw = as.list(unname(as.numeric(raw[i, , drop = TRUE]))),
@@ -886,13 +876,13 @@ FormatModule7TaxonNames <- function(taxon.ids, taxonomy = NULL, max.width = 52L)
 #' @param feature.type HUMAnN functional table used in the processing step.
 #' @return A JSON string with metadata, sample IDs, and source-specific tables.
 #' @export
-BuildModule7HeatmapPayload <- function(x, feature.type = "pathway_abundance") {
+M7BuildHeatmapPayload <- function(x, feature.type = "pathway_abundance") {
   if (inherits(x, "ctx_processed")) {
     samples <- colnames(x$species.tss)
     ids <- rownames(x$species.tss)
     tax <- x$taxonomy[match(ids, x$taxonomy$msp_name), , drop = FALSE]
-    taxon.names <- FormatModule7TaxonNames(ids, taxonomy = tax)
-    taxonomy.features <- .ctx_heatmap_features(
+    taxon.names <- M7FormatTaxonNames(ids, taxonomy = tax)
+    taxonomy.features <- .m7_heatmap_features(
       ids, taxon.names$full_name, x$raw.species[ids, samples, drop = FALSE],
       x$species.tss[ids, samples, drop = FALSE], axis.names = taxon.names$label
     )
@@ -902,7 +892,7 @@ BuildModule7HeatmapPayload <- function(x, feature.type = "pathway_abundance") {
     module.names <- as.character(module.info$name)
     module.names[is.na(module.names) | !nzchar(module.names)] <- module.ids[is.na(module.names) | !nzchar(module.names)]
     module.full.names <- paste0(module.ids, "| ", module.names)
-    module.features <- .ctx_heatmap_features(
+    module.features <- .m7_heatmap_features(
       module.ids, module.full.names,
       x$raw.module.abundance[module.ids, samples, drop = FALSE],
       x$module.tss[module.ids, samples, drop = FALSE],
@@ -928,8 +918,8 @@ BuildModule7HeatmapPayload <- function(x, feature.type = "pathway_abundance") {
     taxonomy.features <- list()
     if (!is.null(x$taxonomic.tss) && nrow(x$taxonomic.tss) > 0) {
       tax.ids <- rownames(x$taxonomic.tss)
-      taxon.names <- FormatModule7TaxonNames(tax.ids)
-      taxonomy.features <- .ctx_heatmap_features(
+      taxon.names <- M7FormatTaxonNames(tax.ids)
+      taxonomy.features <- .m7_heatmap_features(
         tax.ids, taxon.names$full_name,
         x$taxonomic.raw[tax.ids, samples, drop = FALSE],
         x$taxonomic.tss[tax.ids, samples, drop = FALSE],
@@ -957,7 +947,7 @@ BuildModule7HeatmapPayload <- function(x, feature.type = "pathway_abundance") {
       if (is.na(value) || !nzchar(value)) id else value
     }, character(1))
     function.full.names <- paste0(feature.ids, "|", descriptions)
-    function.features <- .ctx_heatmap_features(
+    function.features <- .m7_heatmap_features(
       feature.ids, function.full.names, raw.by.id, tss.by.id
     )
     table.label <- if (identical(x$feature.type, "pathway_abundance")) {

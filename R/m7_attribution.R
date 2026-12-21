@@ -7,8 +7,8 @@
 ##
 ## Contribution of species s to module m in sample j (guide line 142): the abundance of s in j
 ## when its completeness of m in j is at or above the threshold, else 0. The numbers come from
-## ctx_function.R (ComputeModuleContribution, ComputeContributionShift,
-## ComputeFunctionalRedundancy and their HUMAnN versions; Khoi 2026-12-11: "you can use the
+## m7_function.R (M7ComputeContribution, M7ComputeContributionShift,
+## M7ComputeRedundancy and their HUMAnN versions; Khoi 2026-12-11: "you can use the
 ## math"). The pages are copies of Jeff's pages and draw with Jeff's own R functions:
 ##   - Contributors   = composition/taxa_abundance.xhtml (PlotTaxaAundanceBar ... in mdp_utils.R)
 ##   - Completeness map = clustering/heatmap.xhtml (PlotHeatmap logic, general_graphics.R),
@@ -24,35 +24,35 @@
 ##   - Modules / pathways: those left by the Data Filtering page (mbSet$dataSet$filt.data).
 ##   - Groups: the session's sample metadata (mbSet$dataSet$sample_data).
 ## The session's mbSet is never changed, except while a redundancy page is open
-## (AttrRedundancyEnter / AttrRedundancyLeave), and it is always put back.
+## (M7AttrRedundancyEnter / M7AttrRedundancyLeave), and it is always put back.
 ###################################################
 
-.attr.get <- function() {
+.m7_attr_get <- function() {
   if (!exists(".attrData", envir = .GlobalEnv, inherits = FALSE)) stop("Open Functional attribution from the Analysis Overview first.", call. = FALSE);
   get(".attrData", envir = .GlobalEnv);
 }
 
 # the session's mbSet as it is outside the redundancy page
-.attr.fun.mbset <- function() {
+.m7_attr_fun_mbset <- function() {
   if (exists(".attrSaved", envir = .GlobalEnv, inherits = FALSE)) return(get(".attrSaved", envir = .GlobalEnv));
   mbSet;
 }
 
-.attr.samples <- function() {
-  smpl <- .attr.fun.mbset()$dataSet$sample_data;
+.m7_attr_samples <- function() {
+  smpl <- .m7_attr_fun_mbset()$dataSet$sample_data;
   smpl <- data.frame(smpl, check.names = FALSE);
   smpl;
 }
 
-.attr.filt.features <- function() {
-  filt <- .attr.fun.mbset()$dataSet$filt.data;
+.m7_attr_filt_features <- function() {
+  filt <- .m7_attr_fun_mbset()$dataSet$filt.data;
   if (is.null(filt)) stop("The function table has not been filtered yet. Please run Data Filtering first.", call. = FALSE);
   filt <- as.matrix(as.data.frame(as(filt, "matrix"), check.names = FALSE));
   filt;
 }
 
-.attr.meta <- function(meta.nm) {
-  smpl <- .attr.samples();
+.m7_attr_meta <- function(meta.nm) {
+  smpl <- .m7_attr_samples();
   if (is.null(meta.nm) || is.na(meta.nm) || !meta.nm %in% colnames(smpl)) {
     disc <- which(GetDiscreteInx(smpl));
     disc <- disc[!names(disc) %in% "sample_id"];
@@ -62,14 +62,14 @@
   list(smpl = smpl, meta.nm = meta.nm);
 }
 
-.attr.read <- function(f, ...) {
+.m7_attr_read <- function(f, ...) {
   data.table::fread(f, ..., header = TRUE, check.names = FALSE, data.table = FALSE, showProgress = FALSE);
 }
 
 .attr.ranks <- c("Kingdom", "Phylum", "Class", "Order", "Family", "Genus", "Species");
 
 # Species labels: species name, made unique with the ID when two IDs share a name.
-.attr.labels <- function(ids, species) {
+.m7_attr_labels <- function(ids, species) {
   s <- species[ids];
   s[is.na(s) | s == ""] <- ids[is.na(s) | s == ""];
   dup <- duplicated(s) | duplicated(s, fromLast = TRUE);
@@ -77,22 +77,22 @@
   setNames(s, ids);
 }
 
-.attr.safe <- function(x) gsub("[^A-Za-z0-9_.-]", "_", x);
+.m7_attr_safe <- function(x) gsub("[^A-Za-z0-9_.-]", "_", x);
 
 # Meteor2 module names (Khoi 2026-12-12): "M00001: Glycolysis (Embden-Meyerhof pathway), ...".
 # resources/data/meteor2_modules_definition.tsv = id, type, name of Meteor2's output_modules_definition.tsv
 ## Module name only (blank when the ID is not in meteor2_modules_definition.tsv)
-.attr.module.name.only <- function(ids) {
-  full <- .attr.module.names(ids);
+.m7_attr_module_name_only <- function(ids) {
+  full <- .m7_attr_module_names(ids);
   out <- ifelse(full == ids, "", sub("^[^:]*: ", "", full));
   unname(out);
 }
 
-.attr.module.names <- function(ids) {
+.m7_attr_module_names <- function(ids) {
   out <- setNames(ids, ids);
   f <- paste0(rpath, "data/meteor2_modules_definition.tsv");
   if (!file.exists(f)) return(out);
-  d <- tryCatch(.attr.read(f, colClasses = "character"), error = function(e) NULL);
+  d <- tryCatch(.m7_attr_read(f, colClasses = "character"), error = function(e) NULL);
   if (is.null(d) || !all(c("id", "name") %in% colnames(d))) return(out);
   nm <- d$name[match(ids, d$id)];
   ok <- !is.na(nm) & nzchar(nm);
@@ -107,12 +107,12 @@
 #'@param strat.file HUMAnN species-stratified pathway table ("" for Meteor2)
 #'@param threshold completeness threshold (Meteor2; Data Filtering page)
 #'@return c(features with carriers, carrier species, species-feature pairs)
-AttrPrepare <- function(pipeline, tax.file, comp.file = "", strat.file = "", threshold = 0.9) {
-  if (!exists("ComputeModuleContribution", mode = "function")) .load.scripts.on.demand("ctx_function.Rc");
-  if (!exists("ComputeModuleContribution", mode = "function")) stop("The Module 7 R code (ctx_function.R) could not be loaded.", call. = FALSE);
-  smpl <- .attr.samples();
+M7AttrPrepare <- function(pipeline, tax.file, comp.file = "", strat.file = "", threshold = 0.9) {
+  if (!exists("M7ComputeContribution", mode = "function")) .load.scripts.on.demand("m7_function.Rc");
+  if (!exists("M7ComputeContribution", mode = "function")) stop("The Module 7 R code (m7_function.R) could not be loaded.", call. = FALSE);
+  smpl <- .m7_attr_samples();
   samples <- rownames(smpl);
-  filt <- .attr.filt.features();
+  filt <- .m7_attr_filt_features();
   features <- rownames(filt);
   tax.tab <- .readDataTable(tax.file);
   ids <- trimws(as.character(tax.tab[[1]]));
@@ -133,7 +133,7 @@ AttrPrepare <- function(pipeline, tax.file, comp.file = "", strat.file = "", thr
     if (anyDuplicated(msp)) stop("The taxonomic table has duplicated MSP IDs.", call. = FALSE);
 
     # completeness (wide: msp_name, mod_id, one column per sample) -> long, filtered features only
-    comp <- .attr.read(comp.file, colClasses = list(character = 1:2));
+    comp <- .m7_attr_read(comp.file, colClasses = list(character = 1:2));
     if (!all(samples %in% colnames(comp))) stop("The completeness table does not contain every active sample.", call. = FALSE);
     all.mods <- unique(as.character(comp[[2]]));
     comp <- comp[as.character(comp[[2]]) %in% features & as.character(comp[[1]]) %in% msp, c(colnames(comp)[1:2], samples), drop = FALSE];
@@ -149,7 +149,7 @@ AttrPrepare <- function(pipeline, tax.file, comp.file = "", strat.file = "", thr
     ctx <- structure(list(species = abund, completeness = long, taxonomy = taxonomy, modules = mods,
                           metadata = smpl, module7.available = TRUE, report = NULL, module.info = NULL),
                      class = c("ctx_data", "list"));
-    contr <- ComputeModuleContribution(ctx, threshold = threshold, modules = features);
+    contr <- M7ComputeContribution(ctx, threshold = threshold, modules = features);
     x <- contr$contributions;
     pos <- x[x$contribution > 0, , drop = FALSE];
     out <- list(pipeline = pipeline, threshold = threshold, samples = samples, ctx = ctx, comp.file = comp.file,
@@ -157,7 +157,7 @@ AttrPrepare <- function(pipeline, tax.file, comp.file = "", strat.file = "", thr
                 long = data.frame(feature = pos$mod_id, id = pos$msp_name, sample = pos$sample,
                                   contribution = pos$contribution, completeness = pos$completeness,
                                   stringsAsFactors = FALSE),
-                lineage = lineage, abund = abund, feature.names = .attr.module.names(features));
+                lineage = lineage, abund = abund, feature.names = .m7_attr_module_names(features));
   } else {
     # MetaPhlAn lineage: species rows k__...|s__...
     keep.sp <- grepl("\\|s__[^|]*$", ids) & !grepl("\\|t__", ids);
@@ -189,7 +189,7 @@ AttrPrepare <- function(pipeline, tax.file, comp.file = "", strat.file = "", thr
     sp <- ifelse(grepl("s__", stratum, fixed = TRUE), gsub("_", " ", sub("^.*s__", "", stratum)),
                  ifelse(grepl("g__", stratum, fixed = TRUE), paste(gsub("_", " ", sub("^g__([^.]*).*$", "\\1", stratum)), "sp."), "Unclassified"));
     taxon <- ifelse(sp == "Unclassified", NA_character_, sp);
-    # humann_processed object read by ComputeHumannContributionShift / ComputeHumannFunctionalRedundancy
+    # humann_processed object read by M7ComputeHumannContributionShift / M7ComputeHumannRedundancy
     hx <- structure(list(features = data.frame(feature_id = fid, stratified = TRUE, taxon = taxon, stringsAsFactors = FALSE),
                          abundance = ab, samples = samples, metadata = smpl),
                     class = c("humann_processed", "list"));
@@ -222,7 +222,7 @@ AttrPrepare <- function(pipeline, tax.file, comp.file = "", strat.file = "", thr
                 long = lg[lg$contribution > 0, , drop = FALSE], lineage = lineage, abund = sp.ab,
                 sp.lineage = lin, feature.names = fnames);
   }
-  out$labels <- .attr.labels(rownames(out$lineage), setNames(out$lineage[, "Species"], rownames(out$lineage)));
+  out$labels <- .m7_attr_labels(rownames(out$lineage), setNames(out$lineage[, "Species"], rownames(out$lineage)));
   feat.tot <- tapply(out$long$contribution, out$long$feature, sum);
   out$features <- names(sort(feat.tot[names(feat.tot) %in% features], decreasing = TRUE));
   if (!length(out$features)) stop("No filtered module has carrier species.", call. = FALSE);
@@ -242,25 +242,25 @@ AttrPrepare <- function(pipeline, tax.file, comp.file = "", strat.file = "", thr
 }
 
 #'TRUE when .attrData was prepared from the same inputs, threshold, samples and filtered features
-AttrIsCurrent <- function(pipeline, tax.file, comp.file = "", strat.file = "", threshold = 0.9) {
+M7AttrIsCurrent <- function(pipeline, tax.file, comp.file = "", strat.file = "", threshold = 0.9) {
   if (!exists(".attrData", envir = .GlobalEnv, inherits = FALSE)) return(FALSE);
   a <- get(".attrData", envir = .GlobalEnv);
-  f <- tryCatch(.attr.filt.features(), error = function(e) NULL);
+  f <- tryCatch(.m7_attr_filt_features(), error = function(e) NULL);
   if (is.null(f)) return(FALSE);
   same.thr <- pipeline != "meteor2" || isTRUE(all.equal(a$threshold, threshold));
   identical(a$pipeline, pipeline) && same.thr && identical(a$files, c(tax.file, comp.file, strat.file)) &&
-    identical(a$samples, rownames(.attr.samples())) && identical(a$filt.ids, sort(rownames(f)));
+    identical(a$samples, rownames(.m7_attr_samples())) && identical(a$filt.ids, sort(rownames(f)));
 }
 
 #'Modules (pathways) with at least one carrier, by decreasing total contribution
-GetAttrFeatures <- function() .attr.get()$features;
+M7GetAttrFeatures <- function() .m7_attr_get()$features;
 
-#'Display labels of GetAttrFeatures() (HUMAnN: "ID: name")
-GetAttrFeatureLabels <- function() { a <- .attr.get(); unname(a$feature.names[a$features]); }
+#'Display labels of M7GetAttrFeatures() (HUMAnN: "ID: name")
+M7GetAttrFeatureLabels <- function() { a <- .m7_attr_get(); unname(a$feature.names[a$features]); }
 
 #'Taxonomy levels of the carrier species with more than one name (as GetMetaTaxaInfo)
-GetAttrRanks <- function() {
-  a <- .attr.get();
+M7GetAttrRanks <- function() {
+  a <- .m7_attr_get();
   lin <- a$lineage[rownames(a$lineage) %in% a$long$id, , drop = FALSE];
   ok <- apply(lin, 2, function(v) length(unique(v[!is.na(v)])) > 1);
   r <- .attr.ranks[ok & .attr.ranks != "Kingdom"];
@@ -269,7 +269,7 @@ GetAttrRanks <- function() {
 }
 
 # carrier species x samples contribution matrix of one feature
-.attr.contrib.matrix <- function(a, feature) {
+.m7_attr_contrib_matrix <- function(a, feature) {
   x <- a$long[a$long$feature == feature, , drop = FALSE];
   if (!nrow(x)) stop(paste0(feature, " has no carrier species at this threshold."), call. = FALSE);
   ids <- unique(x$id);
@@ -279,15 +279,15 @@ GetAttrRanks <- function() {
 }
 
 #'Runs one Stacked bar call (Contributors) on the carrier contributions of one module
-#'@description Like ModuleAbundanceDo (ctx_module_abundance.R): the MDP functions read
+#'@description Like M7ModuleAbundanceDo (m7_module_abundance.R): the MDP functions read
 #'mbSet$dataSet$filt.data and the tax/sample tables of proc.phyobj; here the "taxa" are the
 #'carrier species of the module, with their lineage, and the abundance is their contribution.
-AttrContribDo <- function(feature, call) {
+M7AttrContribDo <- function(feature, call) {
   if (!exists("PlotTaxaAundanceBar", mode = "function")) .load.scripts.on.demand("mdp_utils.Rc");
   suppressMessages(library(phyloseq));
-  a <- .attr.get();
+  a <- .m7_attr_get();
   saved <- mbSet;
-  m <- .attr.contrib.matrix(a, feature);
+  m <- .m7_attr_contrib_matrix(a, feature);
   smpl <- saved$dataSet$sample_data;
   if (inherits(smpl, "sample_data")) smpl <- as(smpl, "data.frame");
   m <- m[, colnames(m) %in% rownames(smpl), drop = FALSE];
@@ -305,29 +305,29 @@ AttrContribDo <- function(feature, call) {
   }, add = TRUE);
   assign("mbSet", ms, envir = .GlobalEnv);
   # Khoi review 2026-12-12: always the top n species (exact n + Others), Jeff's plot size, legend on the
-  # right, bars 70% as thick; the Sample wise view keeps Khoi's upright layout (AttrSampleTaxaBar, below).
-  if (!exists(".sr.run", mode = "function")) .load.scripts.on.demand("ctx_module_abundance.Rc");
+  # right, bars 70% as thick; the Sample wise view keeps Khoi's upright layout (M7AttrSampleTaxaBar, below).
+  if (!exists(".sr_run", mode = "function")) .load.scripts.on.demand("sr_plots.Rc");
   cl <- substitute(call);
   if (is.call(cl) && identical(cl[[1]], as.name("PlotSampleTaxaAundanceBar"))) {
-    st <- .sr.short.begin();                       # species names cut at 40 on the plot
-    on.exit(.sr.short.end(st), add = TRUE, after = FALSE);   # before mbSet is put back
-    cl <- .sr.rewrite(cl, 10, parent.frame());
-    cl[[1]] <- as.name("AttrSampleTaxaBar");
+    st <- .sr_short_begin();                       # species names cut at 40 on the plot
+    on.exit(.sr_short_end(st), add = TRUE, after = FALSE);   # before mbSet is put back
+    cl <- .sr_rewrite(cl, 10, parent.frame());
+    cl[[1]] <- as.name("M7AttrSampleTaxaBar");
     res <- eval(cl, parent.frame());
     img <- tryCatch(eval(cl[["barplotName"]], parent.frame()), error = function(e) "");
-    if (isTRUE(res == 1) && length(img) == 1 && nzchar(img)) .sr.layout(img, bar.scale = 0.7, size = FALSE);
+    if (isTRUE(res == 1) && length(img) == 1 && nzchar(img)) .sr_layout(img, bar.scale = 0.7, size = FALSE);
     return(res);
   }
   # Khoi round 3 #3 (2026-12-14): the same plot size for any data, 30% narrower than the QinN plot
   # (1460 px -> 1020 px wide, 630 px high); sample names hidden above 100 samples.
-  .sr.run(cl, 10, parent.frame(), bar.scale = 0.7, fixed.w = 1020);
+  .sr_run(cl, 10, parent.frame(), bar.scale = 0.7, fixed.w = 1020);
 }
 
 #'Carrier table of one module (guide line 149: mean completeness and prevalence)
 #'@return file name of the table (CSV)
-AttrCarrierTable <- function(feature) {
-  a <- .attr.get();
-  m <- .attr.contrib.matrix(a, feature);
+M7AttrCarrierTable <- function(feature) {
+  a <- .m7_attr_get();
+  m <- .m7_attr_contrib_matrix(a, feature);
   tot <- sum(m);
   mean.contr <- rowMeans(m);
   if (a$pipeline == "meteor2") {
@@ -349,15 +349,15 @@ AttrCarrierTable <- function(feature) {
   }
   tab$Genus[is.na(tab$Genus)] <- "";
   tab <- tab[order(-mean.contr), , drop = FALSE];
-  fl <- paste0("attr_carriers_", .attr.safe(feature), ".csv");
+  fl <- paste0("attr_carriers_", .m7_attr_safe(feature), ".csv");
   fast.write(tab, file = fl, row.names = FALSE);
   return(fl);
 }
 
 #'One-line answer for the Contributors page
-AttrContribSummary <- function(feature) {
-  a <- .attr.get();
-  m <- .attr.contrib.matrix(a, feature);
+M7AttrContribSummary <- function(feature) {
+  a <- .m7_attr_get();
+  m <- .m7_attr_contrib_matrix(a, feature);
   sh <- sort(rowSums(m) / sum(m), decreasing = TRUE);
   top <- head(sh, 3);
   unit <- ifelse(a$pipeline == "meteor2", "module", "pathway");
@@ -368,24 +368,24 @@ AttrContribSummary <- function(feature) {
 }
 
 #'Completeness map (guide line 152): species | module x samples heatmap of completeness
-#'@description Copy of PlotHostHeatmap (ctx_resistome.R), itself Jeff's PlotHeatmap
+#'@description Copy of M8PlotHostHeatmap (m8_resistome.R), itself Jeff's PlotHeatmap
 #'(general_graphics.R) drawing with the same settings and the same JSON for the Heatmap viewer.
 #'Rows: 50 species | module pairs: the top 5 carriers (by total contribution) of each of the
 #'10 most abundant modules (pairs whose completeness is the same in every sample are left out,
 #'as the viewer cannot scale them). Columns: samples. Values: completeness
 #'(0 when the species was not scored in a sample). Meteor2 only.
-PlotCompletenessMap <- function(plotNm, scaleOpt = "row", smplDist = "euclidean", clstDist = "ward.D",
+M7PlotCompletenessMap <- function(plotNm, scaleOpt = "row", smplDist = "euclidean", clstDist = "ward.D",
                                 palette = "bwm", metadata = "NA", doclust = "F", showColnm = "T", showRownm = "T",
                                 unitCol = 10, unitRow = 10, fzCol = 10, fzRow = 10, annoPer = 2, fzAnno = 8,
                                 ifgrp = "F", grpSel = "NA", ntop = 50) {
-  a <- .attr.get();
+  a <- .m7_attr_get();
   if (a$pipeline != "meteor2") stop("The completeness map needs the Meteor2 module completeness output.", call. = FALSE);
   suppressMessages(library(iheatmapr));
   suppressMessages(library(viridis));
   set.seed(2805614);
-  data1 <- .attr.completeness.pairs(a, ntop);
+  data1 <- .m7_attr_completeness_pairs(a, ntop);
 
-  m <- .attr.meta(metadata);
+  m <- .m7_attr_meta(metadata);
   annotation <- m$smpl[colnames(data1), , drop = FALSE];
   ind <- which(!colnames(annotation) %in% c(m$meta.nm, "sample_id"));
   if (length(ind) > 0) {
@@ -485,7 +485,7 @@ PlotCompletenessMap <- function(plotNm, scaleOpt = "row", smplDist = "euclidean"
 }
 
 # top species | module pairs of the completeness table (rows) x samples
-.attr.completeness.pairs <- function(a, ntop = 50, per.module = 5) {
+.m7_attr_completeness_pairs <- function(a, ntop = 50, per.module = 5) {
   x <- a$ctx$completeness;
   x <- x[x$mod_id %in% a$features, , drop = FALSE];
   key <- paste(x$msp_name, x$mod_id, sep = "\t");
@@ -509,8 +509,8 @@ PlotCompletenessMap <- function(plotNm, scaleOpt = "row", smplDist = "euclidean"
   M <- M[head(pick, ntop), , drop = FALSE];
   pr <- do.call(rbind, strsplit(rownames(M), "\t", fixed = TRUE));
   # species names cut at 40 characters on the map (Khoi review 2026-12-13); kept unique with the MSP ID
-  if (!exists(".sr.cut.label", mode = "function")) .load.scripts.on.demand("ctx_module_abundance.Rc");
-  sp <- .sr.cut.label(unname(a$labels[pr[, 1]]));
+  if (!exists(".sr_cut_label", mode = "function")) .load.scripts.on.demand("sr_plots.Rc");
+  sp <- .sr_cut_label(unname(a$labels[pr[, 1]]));
   rn <- paste(sp, pr[, 2], sep = " | ");
   d <- rn %in% rn[duplicated(rn)];
   if (any(d)) rn[d] <- paste(paste0(sp[d], " [", pr[d, 1], "]"), pr[d, 2], sep = " | ");
@@ -519,8 +519,8 @@ PlotCompletenessMap <- function(plotNm, scaleOpt = "row", smplDist = "euclidean"
 }
 
 #'Completeness table download (guide line 155): species, module, mean completeness, share at threshold
-AttrCompletenessTable <- function() {
-  a <- .attr.get();
+M7AttrCompletenessTable <- function() {
+  a <- .m7_attr_get();
   if (a$pipeline != "meteor2") stop("The completeness map needs the Meteor2 module completeness output.", call. = FALSE);
   x <- a$ctx$completeness;
   x <- x[x$mod_id %in% a$features, , drop = FALSE];
@@ -536,13 +536,13 @@ AttrCompletenessTable <- function() {
 
 ## ---------------------------------------------------------------- Functional redundancy
 
-# module x sample carrier count and Shannon diversity of contributions (ctx_function.R math)
-.attr.redundancy <- function(a) {
+# module x sample carrier count and Shannon diversity of contributions (m7_function.R math)
+.m7_attr_redundancy <- function(a) {
   if (!is.null(a$red)) return(a$red);
   if (a$pipeline == "meteor2") {
-    r <- ComputeFunctionalRedundancy(a$ctx, threshold = a$threshold, modules = a$features);
+    r <- M7ComputeRedundancy(a$ctx, threshold = a$threshold, modules = a$features);
   } else {
-    r <- ComputeHumannFunctionalRedundancy(a$hx, features = a$features);
+    r <- M7ComputeHumannRedundancy(a$hx, features = a$features);
     names(r)[names(r) == "feature_id"] <- "mod_id";
   }
   a$red <- r;
@@ -554,15 +554,15 @@ AttrCompletenessTable <- function() {
 #'@description While the page is open, the session's mbSet holds the redundancy table
 #'(modules x samples; carrier count or Shannon diversity) in place of the module table, so
 #'Jeff's Single-factor functions (PerformUnivarTest, ..., GenerateCompJson, PlotBoxData) test
-#'it unchanged. AttrRedundancyLeave puts the session's mbSet back (called by the Java side
+#'it unchanged. M7AttrRedundancyLeave puts the session's mbSet back (called by the Java side
 #'as soon as another page is opened).
 #'@param metric "carrier_count" or "shannon"
-AttrRedundancyEnter <- function(metric = "carrier_count") {
+M7AttrRedundancyEnter <- function(metric = "carrier_count") {
   suppressMessages(library(phyloseq));
-  a <- .attr.get();
-  r <- .attr.redundancy(a);
+  a <- .m7_attr_get();
+  r <- .m7_attr_redundancy(a);
   if (!metric %in% c("carrier_count", "shannon")) metric <- "carrier_count";
-  fun <- .attr.fun.mbset();
+  fun <- .m7_attr_fun_mbset();
   smpl <- data.frame(fun$dataSet$sample_data, check.names = FALSE);
   feats <- a$features;
   M <- matrix(0, nrow = length(feats), ncol = nrow(smpl), dimnames = list(feats, rownames(smpl)));
@@ -589,7 +589,7 @@ AttrRedundancyEnter <- function(metric = "carrier_count") {
 }
 
 #'Puts the session's mbSet back after the Functional redundancy test page
-AttrRedundancyLeave <- function() {
+M7AttrRedundancyLeave <- function() {
   if (exists(".attrSaved", envir = .GlobalEnv, inherits = FALSE)) {
     saved <- get(".attrSaved", envir = .GlobalEnv);
     now <- mbSet;
@@ -605,20 +605,20 @@ AttrRedundancyLeave <- function() {
 
 #'Contribution shift (guide line 150): per-carrier difference in mean contribution between two
 #'groups, ranked, as a waterfall from group A's total to group B's
-#'@description ComputeContributionShift / ComputeHumannContributionShift and
-#'PlotContributionShift (ctx_function.R). Writes attr_shift_<feature>.csv.
+#'@description M7ComputeContributionShift / M7ComputeHumannContributionShift and
+#'M7PlotContributionShift (m7_function.R). Writes attr_shift_<feature>.csv.
 #'@return one-line answer
-AttrShift <- function(feature, meta.nm, grpA, grpB, top = 20, imgName = "attr_shift_0", format = "png", dpi = 72) {
-  a <- .attr.get();
-  m <- .attr.meta(meta.nm);
+M7AttrShift <- function(feature, meta.nm, grpA, grpB, top = 20, imgName = "attr_shift_0", format = "png", dpi = 72) {
+  a <- .m7_attr_get();
+  m <- .m7_attr_meta(meta.nm);
   if (identical(grpA, grpB)) stop("Please choose two different groups.", call. = FALSE);
   g <- setNames(as.character(m$smpl[a$samples, m$meta.nm]), a$samples);
   if (!all(c(grpA, grpB) %in% g)) stop("Both groups must be present in the selected metadata column.", call. = FALSE);
   if (a$pipeline == "meteor2") {
-    sh <- ComputeContributionShift(a$ctx, feature, g, threshold = a$threshold, group.levels = c(grpA, grpB));
+    sh <- M7ComputeContributionShift(a$ctx, feature, g, threshold = a$threshold, group.levels = c(grpA, grpB));
     sh$species <- unname(a$labels[sh$msp_name]);
   } else {
-    sh <- ComputeHumannContributionShift(a$hx, feature, g, group.levels = c(grpA, grpB));
+    sh <- M7ComputeHumannContributionShift(a$hx, feature, g, group.levels = c(grpA, grpB));
     if (!nrow(sh)) stop(paste0(feature, " has no species-stratified contribution in these groups."), call. = FALSE);
     sh$msp_name <- sh$taxon;
     sh$mod_id <- sh$feature_id;
@@ -628,10 +628,10 @@ AttrShift <- function(feature, meta.nm, grpA, grpB, top = 20, imgName = "attr_sh
   top <- max(1L, as.integer(top));
   # Khoi review 2026-12-13: species names cut at 40 characters on the plot (full names in the CSV);
   # title = "ID | name" cut at 40 characters, the full name stays in the one-line answer
-  if (!exists(".sr.cut.label", mode = "function")) .load.scripts.on.demand("ctx_module_abundance.Rc");
-  sh.plot <- sh; sh.plot$species <- .sr.cut.label(sh.plot$species);
-  p <- PlotContributionShift(sh.plot, top.carriers = top);
-  ttl <- if (a$pipeline == "meteor2") .ma.names(feature) else .sr.cut.label(a$feature.names[[feature]]);
+  if (!exists(".sr_cut_label", mode = "function")) .load.scripts.on.demand("sr_plots.Rc");
+  sh.plot <- sh; sh.plot$species <- .sr_cut_label(sh.plot$species);
+  p <- M7PlotContributionShift(sh.plot, top.carriers = top);
+  ttl <- if (a$pipeline == "meteor2") .m7_ma_names(feature) else .sr_cut_label(a$feature.names[[feature]]);
   p <- p + ggplot2::labs(title = paste0(ttl, ": contribution shift"),
                          x = paste0("Mean contribution, from ", grpA, " total to ", grpB, " total"),
                          fill = "Higher in");
@@ -647,7 +647,7 @@ AttrShift <- function(feature, meta.nm, grpA, grpB, top = 20, imgName = "attr_sh
                     mean_a = signif(sh$mean_a, 5), mean_b = signif(sh$mean_b, 5), shift = signif(sh$shift, 5),
                     check.names = FALSE);
   if (a$pipeline != "meteor2") out$id <- NULL;
-  fast.write(out, file = paste0("attr_shift_", .attr.safe(feature), ".csv"), row.names = FALSE);
+  fast.write(out, file = paste0("attr_shift_", .m7_attr_safe(feature), ".csv"), row.names = FALSE);
   tot.a <- sum(sh$mean_a); tot.b <- sum(sh$mean_b);
   up <- sh[sh$shift > 0, , drop = FALSE]; dn <- sh[sh$shift < 0, , drop = FALSE];
   who <- function(d, n = 2) paste(head(d$species[order(-abs(d$shift))], n), collapse = ", ");
@@ -672,11 +672,11 @@ AttrShift <- function(feature, meta.nm, grpA, grpB, top = 20, imgName = "attr_sh
 ##   - BRR: per module, reference threshold = quantile (type 7) of carrier counts in the reference
 ##     group; modules with threshold 0 are excluded; BRR = 100 x (1 - modules below / eligible).
 
-.attr.khoi.palette <- function(levels) {
+.m7_carrier_palette <- function(levels) {
   setNames(c("#264D59", "#43978D", "#F9E07F", "#F9AD6A", "#D46C4E", "#C2649A")[seq_along(levels)], levels);
 }
 
-.attr.khoi.theme <- function() {
+.m7_carrier_theme <- function() {
   ggplot2::theme_classic(base_size = 12) + ggplot2::theme(
     text = ggplot2::element_text(colour = "#202731"), axis.title = ggplot2::element_text(face = "bold"),
     legend.position = "top", strip.background = ggplot2::element_rect(fill = "#f4f6f8", colour = NA),
@@ -684,7 +684,7 @@ AttrShift <- function(feature, meta.nm, grpA, grpB, top = 20, imgName = "attr_sh
 }
 
 # Khoi's factor_pairwise_tests (copied)
-.attr.khoi.pairwise <- function(top_counts, groups, group_names, group_medians,
+.m7_carrier_pairwise <- function(top_counts, groups, group_names, group_medians,
                                 permutations_n = 9999L, exact_limit = 20000L, seed = 90L) {
   pairs <- combn(group_names, 2L, simplify = FALSE);
   output <- lapply(seq_along(pairs), function(index) {
@@ -718,18 +718,18 @@ AttrShift <- function(feature, meta.nm, grpA, grpB, top = 20, imgName = "attr_sh
 }
 
 # Khoi's filter_meteor2_msp_first + build_meteor2_carrier_matrices (same rules)
-.attr.khoi.data <- function(a, prevalence = 0.10, mean.tss = 0.01) {
+.m7_carrier_data <- function(a, prevalence = 0.10, mean.tss = 0.01) {
   cutoff <- a$threshold;
   raw.msp <- a$abund;
   raw.msp <- raw.msp[, colSums(raw.msp) > 0, drop = FALSE];
   sample.ids <- colnames(raw.msp);
-  msp.tss <- .ctx_tss_percent(raw.msp);
+  msp.tss <- .m7_tss_percent(raw.msp);
   keep.msp <- rowMeans(msp.tss > 0) > prevalence & rowMeans(msp.tss) >= mean.tss;
   if (!any(keep.msp)) stop("The MSP filters removed every MSP.", call. = FALSE);
   retained.raw <- raw.msp[keep.msp, , drop = FALSE];
   retained.tss <- msp.tss[keep.msp, , drop = FALSE];
   # completeness of the retained MSPs, all modules (read again: the session keeps filtered modules only)
-  comp <- .attr.read(a$comp.file, colClasses = list(character = 1:2));
+  comp <- .m7_attr_read(a$comp.file, colClasses = list(character = 1:2));
   colnames(comp)[1:2] <- c("msp_name", "mod_id");
   module.ids <- unique(as.character(comp$mod_id));
   comp <- comp[comp$msp_name %in% rownames(retained.raw), c("msp_name", "mod_id", sample.ids), drop = FALSE];
@@ -748,7 +748,7 @@ AttrShift <- function(feature, meta.nm, grpA, grpB, top = 20, imgName = "attr_sh
     raw.modules[as.integer(rownames(summed))] <- summed[, 1L];
   }
   has.carrier <- rowSums(raw.modules > 0) > 0;
-  module.tss <- .ctx_tss_percent(raw.modules);
+  module.tss <- .m7_tss_percent(raw.modules);
   keep.module <- has.carrier & rowMeans(module.tss > 0) > prevalence & rowMeans(module.tss) >= mean.tss;
   if (!any(keep.module)) stop("The module filters removed every module.", call. = FALSE);
   panel <- module.ids[keep.module];
@@ -761,8 +761,8 @@ AttrShift <- function(feature, meta.nm, grpA, grpB, top = 20, imgName = "attr_sh
        msp.steps = c(nrow(raw.msp), sum(keep.msp)), module.steps = c(length(module.ids), sum(has.carrier), sum(keep.module)));
 }
 
-.attr.khoi.groups <- function(meta.nm, samples) {
-  m <- .attr.meta(meta.nm);
+.m7_carrier_groups <- function(meta.nm, samples) {
+  m <- .m7_attr_meta(meta.nm);
   v <- m$smpl[samples, m$meta.nm];
   lab <- trimws(as.character(v));
   if (any(is.na(v) | !nzchar(lab))) stop(paste0("Every sample needs a value of ", m$meta.nm, "."), call. = FALSE);
@@ -777,13 +777,13 @@ AttrShift <- function(feature, meta.nm, grpA, grpB, top = 20, imgName = "attr_sh
 
 #'Carrier counts, Top 50 and permutation tests (Khoi's method)
 #'@return one-line answer; writes attr_khoi_top50.csv and attr_khoi_counts.csv
-AttrKhoiRedundancy <- function(meta.nm, imgName = "attr_khoi_box_0", format = "png", dpi = 72) {
-  a <- .attr.get();
+M7CarrierRedundancy <- function(meta.nm, imgName = "attr_khoi_box_0", format = "png", dpi = 72) {
+  a <- .m7_attr_get();
   if (a$pipeline != "meteor2") stop("This method needs the Meteor2 module completeness output.", call. = FALSE);
-  d <- .attr.khoi.data(a);
+  d <- .m7_carrier_data(a);
   counts <- d$counts;
   samples <- rownames(counts);
-  gr <- .attr.khoi.groups(meta.nm, samples);
+  gr <- .m7_carrier_groups(meta.nm, samples);
   group <- gr$group; group_names <- gr$levels;
   n_permutations <- 9999L; seed <- 90L;
   set.seed(seed);
@@ -818,7 +818,7 @@ AttrKhoiRedundancy <- function(meta.nm, imgName = "attr_khoi_box_0", format = "p
   tests$q <- p.adjust(tests$p, method = "BH");
   medians <- sapply(group_names, function(l) apply(top_counts[group == l, , drop = FALSE], 2L, median));
   medians <- matrix(medians, ncol = length(group_names), dimnames = list(top_ids, group_names));
-  pw <- .attr.khoi.pairwise(top_counts, group, group_names, medians, permutations_n = n_permutations, seed = seed);
+  pw <- .m7_carrier_pairwise(top_counts, group, group_names, medians, permutations_n = n_permutations, seed = seed);
   pw$q <- p.adjust(pw$p, method = "BH");
   discovered <- tests$Module[tests$q < .05];
 
@@ -841,7 +841,7 @@ AttrKhoiRedundancy <- function(meta.nm, imgName = "attr_khoi_box_0", format = "p
   df <- data.frame(Module = rep(show, each = length(samples)), Group = rep(group, length(show)),
                    Carriers = as.vector(counts[, show, drop = FALSE]));
   df$Module <- factor(df$Module, levels = show);
-  pal <- .attr.khoi.palette(group_names);
+  pal <- .m7_carrier_palette(group_names);
   p <- ggplot2::ggplot(df, ggplot2::aes(x = Group, y = Carriers, fill = Group)) +
     ggplot2::geom_boxplot(outlier.shape = NA, width = 0.6, alpha = 0.85) +
     ggplot2::geom_jitter(width = 0.12, size = 1.4, colour = "#202731", alpha = 0.7) +
@@ -849,7 +849,7 @@ AttrKhoiRedundancy <- function(meta.nm, imgName = "attr_khoi_box_0", format = "p
     ggplot2::scale_fill_manual(values = pal) +
     ggplot2::labs(x = NULL, y = "Carrier MSPs (completeness at or above threshold)",
                   title = if (length(discovered)) "Modules whose carrier counts differ between groups (q < 0.05)" else "Top modules by omnibus p (none at q < 0.05)") +
-    .attr.khoi.theme() + ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 30, hjust = 1), legend.position = "none");
+    .m7_carrier_theme() + ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 30, hjust = 1), legend.position = "none");
   rows <- ceiling(length(show) / 4);
   Cairo::Cairo(file = paste0(imgName, ".", format), unit = "in", dpi = dpi, width = 10, height = 1.2 + 2.6 * rows, type = format, bg = "white");
   print(p); dev.off();
@@ -862,8 +862,8 @@ AttrKhoiRedundancy <- function(meta.nm, imgName = "attr_khoi_box_0", format = "p
 }
 
 #'Carrier explorer (Khoi's method): carrier species abundance of one module in every sample
-AttrKhoiExplorer <- function(module, imgName = "attr_khoi_exp_0", format = "png", dpi = 72, top_n = 20L) {
-  a <- .attr.get();
+M7CarrierExplorer <- function(module, imgName = "attr_khoi_exp_0", format = "png", dpi = 72, top_n = 20L) {
+  a <- .m7_attr_get();
   k <- a$khoi;
   if (is.null(k)) stop("Run the carrier count analysis first.", call. = FALSE);
   d <- k$d;
@@ -895,7 +895,7 @@ AttrKhoiExplorer <- function(module, imgName = "attr_khoi_exp_0", format = "png"
     ggplot2::scale_fill_manual(values = pal) +
     ggplot2::labs(x = NULL, y = "Carrier abundance (% of retained MSPs)", fill = NULL,
                   title = paste0(module, ": carrier species in each sample (numbers = carrier MSPs)")) +
-    .attr.khoi.theme() + ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 90, hjust = 1, vjust = 0.5, size = 7),
+    .m7_carrier_theme() + ggplot2::theme(axis.text.x = ggplot2::element_text(angle = 90, hjust = 1, vjust = 0.5, size = 7),
                                         legend.position = "right", legend.text = ggplot2::element_text(size = 8));
   if (length(samples) <= 50) p <- p + ggplot2::geom_text(data = lab, ggplot2::aes(x = sample, y = y, label = n), inherit.aes = FALSE, vjust = -0.4, size = 2.6);
   Cairo::Cairo(file = paste0(imgName, ".", format), unit = "in", dpi = dpi, width = 12, height = 6, type = format, bg = "white");
@@ -906,8 +906,8 @@ AttrKhoiExplorer <- function(module, imgName = "attr_khoi_exp_0", format = "png"
 
 #'Baseline Redundancy Retention (Khoi's method)
 #'@param ref reference group; prob reference percentile (0.10, 0.25 or 0.50); types module types kept
-AttrKhoiBRR <- function(ref, prob = 0.25, types = c("KEGG", "GMM", "GBM"), imgName = "attr_khoi_brr_0", format = "png", dpi = 72) {
-  a <- .attr.get();
+M7CarrierBRR <- function(ref, prob = 0.25, types = c("KEGG", "GMM", "GBM"), imgName = "attr_khoi_brr_0", format = "png", dpi = 72) {
+  a <- .m7_attr_get();
   k <- a$khoi;
   if (is.null(k)) stop("Run the carrier count analysis first.", call. = FALSE);
   counts <- k$d$counts;
@@ -928,14 +928,14 @@ AttrKhoiBRR <- function(ref, prob = 0.25, types = c("KEGG", "GMM", "GBM"), imgNa
   th <- data.frame(module = sel, reference_threshold = thr, eligible = sel %in% elig);
   fast.write(th, file = "attr_khoi_brr_thresholds.csv", row.names = FALSE);
   df <- data.frame(Group = k$group, BRR = score);
-  pal <- .attr.khoi.palette(k$levels);
+  pal <- .m7_carrier_palette(k$levels);
   p <- ggplot2::ggplot(df, ggplot2::aes(x = Group, y = BRR, fill = Group)) +
     ggplot2::geom_boxplot(outlier.shape = NA, width = 0.55, alpha = 0.85) +
     ggplot2::geom_jitter(width = 0.12, size = 2, colour = "#202731", alpha = 0.75) +
     ggplot2::scale_fill_manual(values = pal) +
     ggplot2::labs(x = NULL, y = "Baseline Redundancy Retention (%)",
                   title = paste0("Reference: ", ref, " (Q", round(100 * prob), "), ", length(elig), " eligible modules")) +
-    .attr.khoi.theme() + ggplot2::theme(legend.position = "none");
+    .m7_carrier_theme() + ggplot2::theme(legend.position = "none");
   Cairo::Cairo(file = paste0(imgName, ".", format), unit = "in", dpi = dpi, width = 7, height = 5.5, type = format, bg = "white");
   print(p); dev.off();
   md <- tapply(score, k$group, median);
@@ -951,8 +951,8 @@ AttrKhoiBRR <- function(ref, prob = 0.25, types = c("KEGG", "GMM", "GBM"), imgNa
 ##         half of the samples where the MSP is detected (agreed with Khoi 2026-12-11).
 ## Ranking: random forest (500 trees, seed 90) MeanDecreaseGini for the selected metadata column.
 
-.attr.meteor2.traits <- function(a, msp) {
-  comp <- .attr.read(a$comp.file, colClasses = list(character = 1:2));
+.m7_attr_meteor2_traits <- function(a, msp) {
+  comp <- .m7_attr_read(a$comp.file, colClasses = list(character = 1:2));
   colnames(comp)[1:2] <- c("msp_name", "mod_id");
   comp <- comp[comp$msp_name %in% msp, c("msp_name", "mod_id", a$samples), drop = FALSE];
   cm <- as.matrix(comp[, a$samples, drop = FALSE]); cm[is.na(cm)] <- 0;
@@ -968,11 +968,11 @@ AttrKhoiBRR <- function(ref, prob = 0.25, types = c("KEGG", "GMM", "GBM"), imgNa
 
 #'Functional redundancy with microeco (trans_func, abundance weighted)
 #'@return one-line answer; writes attr_microeco_fr.csv (samples x functions) and attr_microeco_rank.csv
-AttrMicroeco <- function(meta.nm, imgName = "attr_microeco_0", format = "png", dpi = 72, top = 15L) {
+M7AttrMicroeco <- function(meta.nm, imgName = "attr_microeco_0", format = "png", dpi = 72, top = 15L) {
   if (!requireNamespace("microeco", quietly = TRUE)) stop("The R package microeco is not installed on the server.", call. = FALSE);
   if (!requireNamespace("randomForest", quietly = TRUE)) stop("The R package randomForest is not installed on the server.", call. = FALSE);
-  a <- .attr.get();
-  m <- .attr.meta(meta.nm);
+  a <- .m7_attr_get();
+  m <- .m7_attr_meta(meta.nm);
   samples <- a$samples;
   otu <- a$abund[, samples, drop = FALSE];
   otu <- otu[rowSums(otu) > 0, , drop = FALSE];
@@ -998,7 +998,7 @@ AttrMicroeco <- function(meta.nm, imgName = "attr_microeco_0", format = "png", d
     if ("cal_func" %in% names(t1)) t1$cal_func(prok_database = "NJC19") else t1$cal_spe_func(prok_database = "NJC19");
     db <- "NJC19 database";
   } else {
-    tr <- .attr.meteor2.traits(a, rownames(t1$otu_table));
+    tr <- .m7_attr_meteor2_traits(a, rownames(t1$otu_table));
     t1$res_func <- tr; t1$res_spe_func <- tr;
     db <- paste0("Meteor2 module completeness (carrier at or above ", a$threshold, " in at least half of the samples where the MSP is detected)");
   }
@@ -1023,7 +1023,7 @@ AttrMicroeco <- function(meta.nm, imgName = "attr_microeco_0", format = "png", d
   tab <- data.frame("Function" = colnames(fr)[ord], "MeanDecreaseGini" = signif(gini[ord], 4), check.names = FALSE);
   if (a$pipeline == "meteor2") {
     # Full module name in the table (Khoi, 2026-12-12); the plot keeps the IDs.
-    tab <- data.frame(tab[1], "Module name" = .attr.module.name.only(tab$Function), tab[-1], check.names = FALSE);
+    tab <- data.frame(tab[1], "Module name" = .m7_attr_module_name_only(tab$Function), tab[-1], check.names = FALSE);
   }
   for (l in levels(grp)) tab[[paste("Mean FR (%)", l)]] <- round(colMeans(fr[grp == l, ord, drop = FALSE]), 3);
   fast.write(tab, file = "attr_microeco_rank.csv", row.names = FALSE);
@@ -1032,8 +1032,8 @@ AttrMicroeco <- function(meta.nm, imgName = "attr_microeco_0", format = "png", d
   # importance plot (copy of Jeff's PlotImpVar, Random Forest > Important Features) and the View box plots.
   lv <- levels(grp); if (setequal(lv, c("Young", "Elderly", "Centenarian"))) grp <- factor(grp, levels = c("Young", "Elderly", "Centenarian"));
   assign(".attrMicroeco", list(fr = fr, grp = grp, gini = gini, meta.nm = m$meta.nm), envir = .GlobalEnv);
-  AttrMicroecoImp(imgName, top, format, dpi);
-  .attr.me.json(tab, a$pipeline);
+  M7AttrMicroecoImp(imgName, top, format, dpi);
+  .m7_attr_me_json(tab, a$pipeline);
   return(paste0(ncol(fr), " functions scored from the ", db, ". The function that best separates the ", m$meta.nm,
                 " groups is ", tab$Function[1], " (random forest importance; ", nrow(otu), " taxa)."));
 }
@@ -1041,7 +1041,7 @@ AttrMicroeco <- function(meta.nm, imgName = "attr_microeco_0", format = "png", d
 #'microeco importance plot: copy of Jeff's PlotRF.VIP + PlotImpVar (general_anal.R) on the
 #'abundance-weighted functional redundancy scores (Mean Decrease Gini). Only change: the left
 #'margin grows with the longest function name so names are not cut.
-AttrMicroecoImp <- function(imgName = "attr_microeco_0", feature = 15, format = "png", dpi = 72, width = NA) {
+M7AttrMicroecoImp <- function(imgName = "attr_microeco_0", feature = 15, format = "png", dpi = 72, width = NA) {
   if (!exists(".attrMicroeco", envir = .GlobalEnv)) stop("Click Submit first.", call. = FALSE);
   me <- get(".attrMicroeco", envir = .GlobalEnv);
   imgName = paste(imgName, ".", format, sep="");
@@ -1125,10 +1125,10 @@ AttrMicroecoImp <- function(imgName = "attr_microeco_0", feature = 15, format = 
 
 #'Data of the interactive microeco Graphical Summary (Khoi round 4 #2): every function ranked by Gini,
 #'group means (%) and per-sample values by group, for chart_attr_microeco.js.
-.attr.me.json <- function(tab, pipeline) {
+.m7_attr_me_json <- function(tab, pipeline) {
   me <- get(".attrMicroeco", envir = .GlobalEnv);
   grp <- me$grp; lv <- levels(grp);
-  nm <- if (pipeline == "meteor2") .attr.module.name.only(tab$Function) else rep("", nrow(tab));
+  nm <- if (pipeline == "meteor2") .m7_attr_module_name_only(tab$Function) else rep("", nrow(tab));
   fns <- lapply(seq_len(nrow(tab)), function(i) {
     f <- tab$Function[i]; v <- me$fr[, f];
     list(id = f, name = if (is.na(nm[i])) "" else as.character(nm[i]), gini = unname(me$gini[f]),
@@ -1141,7 +1141,7 @@ AttrMicroecoImp <- function(imgName = "attr_microeco_0", feature = 15, format = 
 }
 
 #'microeco View: one function's redundancy by group, in the style of Jeff's PlotBoxData box plots.
-AttrMicroecoBox <- function(fn, imgName = "attr_microeco_box_0", format = "png", dpi = 72) {
+M7AttrMicroecoBox <- function(fn, imgName = "attr_microeco_box_0", format = "png", dpi = 72) {
   if (!exists(".attrMicroeco", envir = .GlobalEnv)) stop("Click Submit first.", call. = FALSE);
   me <- get(".attrMicroeco", envir = .GlobalEnv);
   if (!fn %in% colnames(me$fr)) stop(paste0("Unknown function: ", fn), call. = FALSE);
@@ -1165,8 +1165,8 @@ AttrMicroecoBox <- function(fn, imgName = "attr_microeco_box_0", format = "png",
 ## ---------------------------------------------------------------- menus
 
 #'Groups of a metadata column (Contribution shift, BRR reference)
-GetAttrGroupLevels <- function(meta.nm) {
-  m <- .attr.meta(meta.nm);
+M7GetAttrGroupLevels <- function(meta.nm) {
+  m <- .m7_attr_meta(meta.nm);
   v <- m$smpl[[m$meta.nm]];
   lv <- if (is.factor(v)) levels(droplevels(v)) else unique(as.character(v));
   lv <- lv[!is.na(lv) & nzchar(lv)];
@@ -1175,15 +1175,15 @@ GetAttrGroupLevels <- function(meta.nm) {
 }
 
 #'Modules of the carrier explorer (Khoi's method): Top 50 first, then the other retained modules
-GetAttrKhoiModules <- function() {
-  k <- .attr.get()$khoi;
+M7GetCarrierModules <- function() {
+  k <- .m7_attr_get()$khoi;
   if (is.null(k)) return(character(0));
   c(k$top, setdiff(sort(k$d$panel), k$top));
 }
 
 #'Groups of the last carrier count analysis (Khoi's method)
-GetAttrKhoiGroups <- function() {
-  k <- .attr.get()$khoi;
+M7GetCarrierGroups <- function() {
+  k <- .m7_attr_get()$khoi;
   if (is.null(k)) return(character(0));
   k$levels;
 }
@@ -1192,8 +1192,8 @@ GetAttrKhoiGroups <- function() {
 ## Copy of Jeff's PlotSampleTaxaAundanceBar (mdp_utils.R) with the changes agreed with Khoi 2026-12-12:
 ## upright bars with the species names under the plot (45 degrees), Jeff's width (2x until the 2026-12-12 review).
 ## Also fixes "object 'top_data' not found" of the "Number of top taxa" option. Used only by
-## AttrContribDo (Contributors); Jeff's pages keep his version.
-AttrSampleTaxaBar<-function(mbSetObj, barplotName, taxalvl, samplnm,
+## M7AttrContribDo (Contributors); Jeff's pages keep his version.
+M7AttrSampleTaxaBar<-function(mbSetObj, barplotName, taxalvl, samplnm,
                                     imgOpt, feat_cnt, toptaxa, abunTopTaxaOpt, 
                                     appendnm, format="png", dpi=default.dpi){
   mbSetObj <- .get.mbSetObj(mbSetObj);
@@ -1392,7 +1392,7 @@ jsonlist <- RJSONIO::toJSON(p, pretty = T,force = TRUE,.na = "null");
 sink(jsonName);
 cat(jsonlist);
 sink();
-  .attr.sample.layout(jsonName, as.character(data$variable));
+  .m7_attr_sample_layout(jsonName, as.character(data$variable));
 
   mbSetObj$analSet$stack<-data;
   mbSetObj$analSet$stack.taxalvl<-taxalvl;
@@ -1402,7 +1402,7 @@ sink();
 
 # plotly layout of the Sample wise view: the width Jeff's function gives the PNG (Khoi review 2026-12-12,
 # was 2x); the plot area keeps the height of the page's viewer (800 px), the names get their own space below it
-.attr.sample.layout <- function(json, names, base.h = 800) {
+.m7_attr_sample_layout <- function(json, names, base.h = 800) {
   if (!file.exists(json) || !requireNamespace("jsonlite", quietly = TRUE)) return(invisible(FALSE));
   x <- tryCatch(jsonlite::fromJSON(json, simplifyVector = FALSE), error = function(e) NULL);
   if (is.null(x) || is.null(x$x$layout)) return(invisible(FALSE));

@@ -1,82 +1,7 @@
-#'Species-Resolved Function Profiling, Module 7 "Module abundance": Stacked bar
-#'@description PLAN_3.0_species-resolved-shotgun-modules.md line 148 ("stacked bars of modules by
-#'type (KEGG, GMM, GBM)"). The page Secure/analysis/moduleabundance/stacked_bar.xhtml is a copy of
-#'composition/taxa_abundance.xhtml and draws with the same Marker Data Profiling functions
-#'(PlotTaxaAundanceBar, PlotTaxaAbundanceBarSamGrp, PlotSampleTaxaAundanceBar, PlotTaxaAbundanceArea
-#'in mdp_utils.R). Those read mbSet$dataSet$filt.data and the tax/sample tables of proc.phyobj.
-#'ModuleAbundanceDo gives them the filtered module table of one module type, with "Module" as the
-#'only rank, runs the call, and puts the session's mbSet back whatever happens.
-
-# Module type of each feature ID. Meteor2: KEGG modules M00001, gut metabolic modules (GMM) MF0001,
-# gut-brain modules (GBM) MGB001. Any other ID (HUMAnN MetaCyc pathways) is one type.
-.ma.types <- function(ids) {
-  ifelse(grepl("^MGB[0-9]", ids), "GBM",
-         ifelse(grepl("^MF[0-9]", ids), "GMM",
-                ifelse(grepl("^M[0-9]", ids), "KEGG", "Pathway")));
-}
-
-.ma.filt <- function() {
-  filt <- mbSet$dataSet$filt.data;
-  if (is.null(filt)) stop("The module table has not been filtered yet. Please run Data Filtering first.", call. = FALSE);
-  as.matrix(as.data.frame(as(filt, "matrix"), check.names = FALSE));
-}
-
-# Module labels (Khoi review 2026-12-12): "ID | name" from the Meteor2 module definitions bundled with
-# the app (resources/data/meteor2_modules_definition.tsv: id, type, name). On plots a label is cut at
-# 40 characters (39 + "\u2026", same limit as the Module 8 pages); tables and downloads keep the full label.
-# IDs not in that file (e.g. HUMAnN pathways) keep their ID, also cut at 40 on plots.
-.ma.names <- function(ids, full = FALSE) {
-  out <- ids;
-  f <- paste0(rpath, "data/meteor2_modules_definition.tsv");
-  d <- if (file.exists(f)) tryCatch(read.delim(f, colClasses = "character", check.names = FALSE, quote = ""), error = function(e) NULL) else NULL;
-  if (!is.null(d) && all(c("id", "name") %in% colnames(d))) {
-    nm <- trimws(d$name[match(ids, d$id)]);
-    ok <- !is.na(nm) & nzchar(nm);
-    out[ok] <- paste0(ids[ok], " | ", nm[ok]);
-  }
-  if (full) out else .sr.cut.label(out);
-}
-
-#'Module types present in the filtered table, in a fixed order
-GetModuleAbundanceTypes <- function() {
-  t <- unique(.ma.types(rownames(.ma.filt())));
-  c("KEGG", "GMM", "GBM", "Pathway")[c("KEGG", "GMM", "GBM", "Pathway") %in% t];
-}
-
-#'Runs one Stacked bar call on the modules of one type
-#'@param mtype "KEGG", "GMM", "GBM" or "Pathway"
-#'@param call the PlotTaxa... call; it is evaluated only after the module dataset is in place
-#'@param pct "Merge the lowest pct % by mean abundance into Others" (Khoi review 2026-12-12)
-ModuleAbundanceDo <- function(mtype, call, pct = 10) {
-  if (!exists("PlotTaxaAundanceBar", mode = "function")) .load.scripts.on.demand("mdp_utils.Rc");
-  suppressMessages(library(phyloseq));
-  saved <- mbSet;
-  filt <- .ma.filt();
-  keep <- .ma.types(rownames(filt)) == mtype;
-  if (sum(keep) < 2) stop(paste0("Fewer than two ", mtype, " modules remain after filtering."), call. = FALSE);
-  filt <- filt[keep, , drop = FALSE];
-  smpl <- saved$dataSet$sample_data;
-  if (inherits(smpl, "sample_data")) smpl <- as(smpl, "data.frame");
-  filt <- filt[, colnames(filt) %in% rownames(smpl), drop = FALSE];
-  tax <- matrix(.ma.names(rownames(filt)), ncol = 1, dimnames = list(rownames(filt), "Module"));
-  ms <- saved;
-  ms$module.type <- "mdp";
-  ms$dataSet$filt.data <- filt;
-  ms$dataSet$proc.phyobj <- phyloseq(otu_table(filt, taxa_are_rows = TRUE), tax_table(tax),
-                                     sample_data(smpl[colnames(filt), , drop = FALSE]));
-  on.exit({
-    now <- mbSet;
-    if (!is.null(now$imgSet)) saved$imgSet <- now$imgSet;   # keep the image record (report)
-    assign("mbSet", saved, envir = .GlobalEnv);
-  }, add = TRUE);
-  assign("mbSet", ms, envir = .GlobalEnv);
-  # Merge rule, top-N, the two fixed copies of Jeff's views and the plot size: .sr.run (below)
-  res <- .sr.run(substitute(call), pct, parent.frame());
-  # the Abundance Table download keeps the full module labels
-  if (isTRUE(res == 1)) .sr.full.names("taxa_abund.csv", rownames(filt));
-  res;
-}
-
+#'Species-Resolved Function Profiling (Modules 7 and 8): plot rules shared by the stacked bars and pie charts
+#'@description Species profiles (Composition, Pie chart), Module abundance stacked bar and Contributors (Module 7)
+#'and the Resistome / CAZyme stacked bars (Module 8). Shared Species-Resolved functions are named Sr* (called
+#'from the web pages) and .sr_* (internal).
 ## ---------------------------------------------------------------- rules shared by our stacked bars and pie
 ## Khoi review 2026-12-12, for Composition (species), Pie chart, Module stacked bar and Contributors.
 ## Jeff's plot functions are not changed; the call is rewritten before it runs:
@@ -88,7 +13,7 @@ ModuleAbundanceDo <- function(mtype, call, pct = 10) {
 ##  - plot size = the size Jeff's function gives its PNG (his w/h formula), legend on the right, Jeff's
 ##    fonts (Resistome overview look, CentenarianResults.html).
 
-.sr.cut.label <- function(x, n = 40) {
+.sr_cut_label <- function(x, n = 40) {
   x <- as.character(x);
   long <- !is.na(x) & nchar(x) > n;
   # "\u2026" needs a UTF-8 R session (Rserve normally runs in one); otherwise three dots
@@ -98,7 +23,7 @@ ModuleAbundanceDo <- function(mtype, call, pct = 10) {
 }
 
 # total abundance of each name at taxalvl (same grouping as Jeff's functions), over the given samples
-.sr.totals <- function(taxalvl, appendnm = "F", samples = NULL) {
+.sr_totals <- function(taxalvl, appendnm = "F", samples = NULL) {
   ms <- mbSet;
   d <- ms$dataSet$filt.data;
   if (inherits(d, "otu_table")) {
@@ -129,7 +54,7 @@ ModuleAbundanceDo <- function(mtype, call, pct = 10) {
 }
 
 # cut-off for Jeff's "merge" mode: the lowest pct % of the features (or all but the top n) fall under it
-.sr.cut <- function(tot, pct = NULL, top = NULL) {
+.sr_cut <- function(tot, pct = NULL, top = NULL) {
   tot <- sort(tot[tot > 0]);
   n <- length(tot);
   if (n == 0) return(0);
@@ -142,7 +67,7 @@ ModuleAbundanceDo <- function(mtype, call, pct = 10) {
 }
 
 # rewrites Jeff's call (argument names from his function) to the merge rule / exact top n
-.sr.rewrite <- function(cl, pct, env) {
+.sr_rewrite <- function(cl, pct, env) {
   fn <- as.character(cl[[1]]);
   f <- get(fn, mode = "function");
   cl <- match.call(f, cl);
@@ -159,9 +84,9 @@ ModuleAbundanceDo <- function(mtype, call, pct = 10) {
     samples <- rownames(sm)[as.character(sm[[a("metadata")]]) == as.character(a("clslevel"))];
   }
   if (identical(opt, "bottom")) {
-    cut <- .sr.cut(.sr.totals(a("taxalvl"), app, samples), pct = pct);
+    cut <- .sr_cut(.sr_totals(a("taxalvl"), app, samples), pct = pct);
   } else if (identical(opt, "top") && !pie) {
-    cut <- .sr.cut(.sr.totals(a("taxalvl"), app, samples), top = a("toptaxa"));
+    cut <- .sr_cut(.sr_totals(a("taxalvl"), app, samples), top = a("toptaxa"));
   } else {
     return(cl);                                  # pie "top n" already works in Jeff's code
   }
@@ -172,7 +97,7 @@ ModuleAbundanceDo <- function(mtype, call, pct = 10) {
 }
 
 # runs one call with the rules above; bar.scale < 1 makes the bars thinner (Contributors: 0.7)
-.sr.run <- function(cl, pct, env, bar.scale = 1, layout = TRUE, fixed.w = NULL) {
+.sr_run <- function(cl, pct, env, bar.scale = 1, layout = TRUE, fixed.w = NULL) {
   if (!exists("PlotTaxaAundanceBar", mode = "function")) .load.scripts.on.demand("mdp_utils.Rc");
   fn <- if (is.call(cl)) as.character(cl[[1]]) else "";
   if (!fn %in% c("PlotTaxaAundanceBar", "PlotTaxaAbundanceBarSamGrp", "PlotSampleTaxaAundanceBar",
@@ -180,17 +105,17 @@ ModuleAbundanceDo <- function(mtype, call, pct = 10) {
     return(eval(cl, env));
   }
   # plot labels cut at 40 characters (Khoi review 2026-12-13); tables/downloads get the full names back
-  st <- .sr.short.begin();
-  on.exit(.sr.short.end(st), add = TRUE);
-  cl <- .sr.rewrite(cl, pct, env);
+  st <- .sr_short_begin();
+  on.exit(.sr_short_end(st), add = TRUE);
+  cl <- .sr_rewrite(cl, pct, env);
   # two of Jeff's views fail with these options; our copies (end of this file) run instead
-  if (fn == "PlotSampleTaxaAundanceBar") cl[[1]] <- as.name(".ma.sample.bar");
-  if (fn == "PlotTaxaAbundanceArea") cl[[1]] <- as.name(".ma.area");
+  if (fn == "PlotSampleTaxaAundanceBar") cl[[1]] <- as.name(".sr_sample_bar");
+  if (fn == "PlotTaxaAbundanceArea") cl[[1]] <- as.name(".sr_area");
   res <- eval(cl, env);
   if (layout && isTRUE(res == 1) && !grepl("PieGraph$", fn)) {
     img <- tryCatch(eval(cl[["barplotName"]], env), error = function(e) "");
     if (length(img) == 1 && nzchar(img))
-      .sr.layout(img, bar.scale, fit = fn %in% c("PlotTaxaAundanceBar", "PlotTaxaAbundanceArea"), fixed.w = fixed.w);
+      .sr_layout(img, bar.scale, fit = fn %in% c("PlotTaxaAundanceBar", "PlotTaxaAbundanceArea"), fixed.w = fixed.w);
   }
   res;
 }
@@ -201,10 +126,10 @@ ModuleAbundanceDo <- function(mtype, call, pct = 10) {
 SrPlotDo <- function(pct, call) {
   if (!exists("PlotTaxaAundanceBar", mode = "function")) .load.scripts.on.demand("mdp_utils.Rc");
   suppressMessages(library(phyloseq));
-  .sr.run(substitute(call), pct, parent.frame());
+  .sr_run(substitute(call), pct, parent.frame());
 }
 
-.sr.png.size <- function(png) {
+.sr_png_size <- function(png) {
   if (!file.exists(png)) return(NULL);
   b <- readBin(png, "raw", 24L);
   if (length(b) < 24L) return(NULL);
@@ -218,7 +143,7 @@ SrPlotDo <- function(pct, call) {
 # (the legend on the right scrolls), width = Jeff's rule on that height (830, or 630 + 7 px per sample
 # above 50 samples); above 100 samples each bar is half as thick (3.5 px per sample) and the sample
 # names are hidden. The PNG download keeps Jeff's size.
-.sr.fit.samples <- function(x) {
+.sr_fit_samples <- function(x) {
   keys <- unlist(lapply(x$x$data, function(t) {
     if (is.null(t$x)) return(NULL);
     ax <- if (is.null(t$xaxis)) "x" else t$xaxis;
@@ -230,19 +155,19 @@ SrPlotDo <- function(pct, call) {
   }));
   length(unique(keys));
 }
-.sr.layout <- function(img, bar.scale = 1, size = TRUE, fit = FALSE, fixed.w = NULL, dpi = if (exists("default.dpi")) default.dpi else 72) {
+.sr_layout <- function(img, bar.scale = 1, size = TRUE, fit = FALSE, fixed.w = NULL, dpi = if (exists("default.dpi")) default.dpi else 72) {
   json <- paste0(img, ".json");
   if (!file.exists(json) || !requireNamespace("jsonlite", quietly = TRUE)) return(invisible(FALSE));
   x <- tryCatch(jsonlite::fromJSON(json, simplifyVector = FALSE), error = function(e) NULL);
   if (is.null(x) || is.null(x$x$layout)) return(invisible(FALSE));
-  px <- .sr.png.size(paste0(img, ".png"));
+  px <- .sr_png_size(paste0(img, ".png"));
   L <- x$x$layout;
   if (size && !is.null(px)) {
     L$width <- round(px[["w"]] * 72 / dpi);
     L$height <- round(px[["h"]] * 72 / dpi);
   }
   if (size && fit) {
-    n <- .sr.fit.samples(x);
+    n <- .sr_fit_samples(x);
     L$height <- 630;
     # Khoi round 5 #2/#4 (2026-12-15): above 100 samples the x-axis is 70% shorter than before
     # (QinN 237 samples: 3118 px -> ~940 px wide).
@@ -277,7 +202,7 @@ SrPlotDo <- function(pct, call) {
 # "Alphaproteobacteria RF32 CAG-239 CALXWF01 sp944391355") are cut on the plots. The taxonomy table of
 # the session is swapped for one with cut names while Jeff's function runs and put back afterwards;
 # two different names that would become the same get the ID of their first feature added.
-.sr.short.begin <- function() {
+.sr_short_begin <- function() {
   ms <- mbSet;
   tax <- tryCatch(tax_table(ms$dataSet$proc.phyobj, errorIfNULL = FALSE), error = function(e) NULL);
   if (is.null(tax)) return(NULL);
@@ -287,7 +212,7 @@ SrPlotDo <- function(pct, call) {
     v <- as.character(tt[, j]);
     u <- unique(v[!is.na(v)]);
     if (!length(u)) next;
-    sh <- .sr.cut.label(u);
+    sh <- .sr_cut_label(u);
     d <- sh %in% sh[duplicated(sh)] & sh != u;
     if (any(d)) sh[d] <- paste0(sh[d], " [", rownames(tt)[match(u[d], v)], "]");
     ch <- sh != u;
@@ -301,7 +226,7 @@ SrPlotDo <- function(pct, call) {
   list(full = tax, map = map);
 }
 
-.sr.short.end <- function(st) {
+.sr_short_end <- function(st) {
   if (is.null(st)) return(invisible(FALSE));
   ms <- mbSet;
   tax_table(ms$dataSet$proc.phyobj) <- st$full;
@@ -324,12 +249,12 @@ SrPlotDo <- function(pct, call) {
 }
 
 # puts the full labels back in a table written by Jeff's function (first column)
-.sr.full.names <- function(file, ids) {
+.sr_full_names <- function(file, ids) {
   if (!file.exists(file)) return(invisible(FALSE));
   d <- tryCatch(data.table::fread(file, header = TRUE, check.names = FALSE, colClasses = "character"),
                 error = function(e) NULL);
   if (is.null(d) || ncol(d) < 1) return(invisible(FALSE));
-  short <- .ma.names(ids); full <- .ma.names(ids, full = TRUE);
+  short <- .m7_ma_names(ids); full <- .m7_ma_names(ids, full = TRUE);
   v <- d[[1]];
   i <- match(v, short);
   v[!is.na(i)] <- full[i[!is.na(i)]];
@@ -340,8 +265,8 @@ SrPlotDo <- function(pct, call) {
 
 ## ---------------------------------------------------------------- copies of two MDP functions (mdp_utils.R)
 ## Copy of Jeff's PlotSampleTaxaAundanceBar, word for word except one line: the "Number of top taxa"
-## option failed with "object 'top_data' not found". Used only by ModuleAbundanceDo.
-.ma.sample.bar<-function(mbSetObj, barplotName, taxalvl, samplnm,
+## option failed with "object 'top_data' not found". Used only by M7ModuleAbundanceDo.
+.sr_sample_bar<-function(mbSetObj, barplotName, taxalvl, samplnm,
                                     imgOpt, feat_cnt, toptaxa, abunTopTaxaOpt, 
                                     appendnm, format="png", dpi=default.dpi){
   mbSetObj <- .get.mbSetObj(mbSetObj);
@@ -548,8 +473,8 @@ sink();
 }
 
 ## Copy of Jeff's PlotTaxaAbundanceArea, word for word except the facet line: "Group sums" failed with
-## "breaks and labels are different lengths". Used only by ModuleAbundanceDo.
-.ma.area<-function(mbSetObj, barplotName, viewOpt, taxalvl, metadata,
+## "breaks and labels are different lengths". Used only by M7ModuleAbundanceDo.
+.sr_area<-function(mbSetObj, barplotName, viewOpt, taxalvl, metadata,
                                 feat_cnt, colpalopt, calcmeth, toptaxa, abunTopTaxaOpt, 
                                 appendnm=FALSE, format="png", dpi=default.dpi){
 

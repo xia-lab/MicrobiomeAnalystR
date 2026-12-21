@@ -22,12 +22,12 @@
 ## Nothing here changes the session's mbSet.
 ###################################################
 
-.host.store <- function() {
+.m8_host_store <- function() {
   if (!exists(".hostAttr", envir = .GlobalEnv, inherits = FALSE)) assign(".hostAttr", list(), envir = .GlobalEnv);
   get(".hostAttr", envir = .GlobalEnv);
 }
 
-.host.meta <- function(meta.nm) {
+.m8_host_meta <- function(meta.nm) {
   smpl <- mbSet$dataSet$sample_data;
   smpl <- data.frame(smpl, check.names = FALSE);
   if (is.null(meta.nm) || is.na(meta.nm) || !meta.nm %in% colnames(smpl)) {
@@ -40,7 +40,7 @@
 }
 
 # Species labels: species name from the lineage, made unique with the MSP id when shared.
-.host.labels <- function(ids, species) {
+.m8_host_labels <- function(ids, species) {
   s <- species[ids];
   s[is.na(s) | s == ""] <- ids[is.na(s) | s == ""];
   dup <- duplicated(s) | duplicated(s, fromLast = TRUE);
@@ -49,7 +49,7 @@
 }
 
 # dbCAN family -> CAZy class by prefix (same rule as the Module 8 prototype, m8_compute.R cazy.class)
-.host.cazy.class <- function(x) {
+.m8_host_cazy_class <- function(x) {
   p <- sub("^(CBM|GH|GT|PL|CE|AA).*$", "\\1", x); p[!p %in% c("GH","GT","PL","CE","AA","CBM")] <- "Other"; p
 }
 
@@ -67,14 +67,14 @@
 #'@param meta.nm experimental factor used for the group means and test
 #'@param grps groups to keep ("" = all groups; Analysis mode "Comparison of interest")
 #'@return c(number of annotations, carrier species, species-annotation pairs)
-ComputeHostAttribution <- function(db, in.dir, raw.file, meta.nm = "NA", grps = "") {
+M8ComputeHostAttribution <- function(db, in.dir, raw.file, meta.nm = "NA", grps = "") {
   if (!db %in% names(.host.kind)) stop("Unknown database.", call. = FALSE);
   car.file <- file.path(in.dir, paste0("output_", db, "_carriers.tsv"));
   if (!file.exists(car.file)) stop(paste0("The carrier table output_", db, "_carriers.tsv is not loaded."), call. = FALSE);
   ct <- data.table::fread(car.file, header = TRUE, check.names = FALSE, data.table = FALSE);
   if (!all(c("msp_name", "annotation") %in% colnames(ct)[1:2])) stop("The carrier table must start with msp_name and annotation.", call. = FALSE);
   # dbCAN: a species carries a class when it carries any family of that class (rowsum below)
-  if (db == "dbcan") ct$annotation <- .host.cazy.class(trimws(ct$annotation));
+  if (db == "dbcan") ct$annotation <- .m8_host_cazy_class(trimws(ct$annotation));
 
   # species abundance as uploaded; lineage from the Meteor2 MSP id (msp|kingdom|...|species)
   tab <- .readDataTable(raw.file);
@@ -85,7 +85,7 @@ ComputeHostAttribution <- function(db, in.dir, raw.file, meta.nm = "NA", grps = 
   lineage <- do.call(rbind, lapply(parts, function(p) trimws(p[2:8])));
   dimnames(lineage) <- list(msp.id, c("Kingdom", "Phylum", "Class", "Order", "Family", "Genus", "Species"));
 
-  m <- .host.meta(meta.nm);
+  m <- .m8_host_meta(meta.nm);
   smpl <- m$smpl;
   keep <- rownames(smpl);
   if (length(grps) && !all(grps == "")) keep <- keep[as.character(smpl[keep, m$meta.nm]) %in% grps];
@@ -108,7 +108,7 @@ ComputeHostAttribution <- function(db, in.dir, raw.file, meta.nm = "NA", grps = 
   if (!nrow(A)) stop("No carrier species were detected in these samples.", call. = FALSE);
 
   species <- setNames(lineage[, "Species"], msp.id);
-  lab <- .host.labels(unique(pr[, "msp"]), species); names(lab) <- unique(pr[, "msp"]);
+  lab <- .m8_host_labels(unique(pr[, "msp"]), species); names(lab) <- unique(pr[, "msp"]);
   pairs <- data.frame(msp = pr[, "msp"], species = unname(lab[pr[, "msp"]]), ann = pr[, "ann"],
                       mean = rowMeans(A), stringsAsFactors = FALSE);
   g <- as.character(smpl[keep, m$meta.nm]);
@@ -141,7 +141,7 @@ ComputeHostAttribution <- function(db, in.dir, raw.file, meta.nm = "NA", grps = 
   tops <- tops[order(-rowSums(matrix(as.numeric(tops[, 3 + seq_along(lvls)]), nrow = nrow(tops)))), , drop = FALSE];
   fast.write(tops, file = paste0("host_tops_", db, ".csv"), row.names = FALSE);
 
-  store <- .host.store();
+  store <- .m8_host_store();
   store[[db]] <- list(A = A, pairs = pairs, msp = msp, lineage = lineage, lab = lab, grp = grp, meta.nm = m$meta.nm);
   assign(".hostAttr", store, envir = .GlobalEnv);
   return(c(length(unique(pairs$ann)), length(unique(pairs$msp)), nrow(pairs)));
@@ -152,9 +152,9 @@ ComputeHostAttribution <- function(db, in.dir, raw.file, meta.nm = "NA", grps = 
 #'my.sparcc.net (utils_sparcc.R), the function behind the Correlation Network page.
 #'@param top number of host species per annotation (5)
 #'@param colorOpt node colour rank ("Phylum", ...)
-PlotHostNetwork <- function(db, corr.net.name, top = 5, colorOpt = "Phylum", abundOpt = "mean") {
-  h <- .host.store()[[db]];
-  if (is.null(h)) stop("Run ComputeHostAttribution first.", call. = FALSE);
+M8PlotHostNetwork <- function(db, corr.net.name, top = 5, colorOpt = "Phylum", abundOpt = "mean") {
+  h <- .m8_host_store()[[db]];
+  if (is.null(h)) stop("Run M8ComputeHostAttribution first.", call. = FALSE);
   if (!exists("my.sparcc.net", mode = "function")) .load.scripts.on.demand("utils_sparcc.Rc");
   if (!exists("PerformLayOut", mode = "function") || !exists("generateColorArr", mode = "function")) .load.scripts.on.demand("mdp_utils.Rc");
   pairs <- h$pairs; A <- h$A;
@@ -202,12 +202,12 @@ PlotHostNetwork <- function(db, corr.net.name, top = 5, colorOpt = "Phylum", abu
 #'Species x annotation heatmap (Heatmap viewer)
 #'@description Rows are the top 50 species-annotation pairs by mean attributed abundance;
 #'columns are samples. Drawing follows PlotHeatmap (general_graphics.R) with the same settings.
-PlotHostHeatmap <- function(db, plotNm, scaleOpt = "row", smplDist = "euclidean", clstDist = "ward.D",
+M8PlotHostHeatmap <- function(db, plotNm, scaleOpt = "row", smplDist = "euclidean", clstDist = "ward.D",
                             palette = "bwm", metadata = "NA", doclust = "F", showColnm = "T", showRownm = "T",
                             unitCol = 10, unitRow = 10, fzCol = 10, fzRow = 10, annoPer = 2, fzAnno = 8,
                             ifgrp = "F", grpSel = "NA", ntop = 50, view = "pairs") {
-  h <- .host.store()[[db]];
-  if (is.null(h)) stop("Run ComputeHostAttribution first.", call. = FALSE);
+  h <- .m8_host_store()[[db]];
+  if (is.null(h)) stop("Run M8ComputeHostAttribution first.", call. = FALSE);
   suppressMessages(library(iheatmapr));
   suppressMessages(library(viridis));
   set.seed(2805614);
@@ -224,7 +224,7 @@ PlotHostHeatmap <- function(db, plotNm, scaleOpt = "row", smplDist = "euclidean"
   rownames(data1) <- paste(h$pairs$species[top], h$pairs$ann[top], sep = " | ");
   data1 <- data1[apply(data1, 1, sd) > 0, , drop = FALSE];
 
-  m <- .host.meta(metadata);
+  m <- .m8_host_meta(metadata);
   annotation <- m$smpl[colnames(data1), , drop = FALSE];
   ind <- which(!colnames(annotation) %in% c(m$meta.nm, "sample_id"));
   if (length(ind) > 0) {
@@ -238,16 +238,16 @@ PlotHostHeatmap <- function(db, plotNm, scaleOpt = "row", smplDist = "euclidean"
   }
   # Long labels on the heatmap cut at 40 characters with "..." (Khoi 2026-12-13), as on the Stacked bars;
   # the downloaded tables keep the full names.
-  rownames(data1) <- .res.labels(rownames(data1));
-  if (is.mat) colnames(data1) <- .res.labels(colnames(data1));
+  rownames(data1) <- .m8_res_labels(rownames(data1));
+  if (is.mat) colnames(data1) <- .m8_res_labels(colnames(data1));
 
-  .host.heatmap.draw(data1, if (is.mat) NULL else annotation, is.mat, plotNm, scaleOpt, smplDist, clstDist, palette,
+  .m8_host_heatmap_draw(data1, if (is.mat) NULL else annotation, is.mat, plotNm, scaleOpt, smplDist, clstDist, palette,
                      doclust, showColnm, showRownm, unitCol, unitRow, fzCol, fzRow, annoPer, fzAnno, ifgrp, grpSel, rowFzAdd = 2);
 }
 
 # Drawing part of PlotHeatmap (general_graphics.R), shared by the Host attribution and CAZyme profile heatmaps.
 # annotation: sample metadata in column order (NULL when the columns are not samples).
-.host.heatmap.draw <- function(data1, annotation, is.mat, plotNm, scaleOpt, smplDist, clstDist, palette, doclust,
+.m8_host_heatmap_draw <- function(data1, annotation, is.mat, plotNm, scaleOpt, smplDist, clstDist, palette, doclust,
                                showColnm, showRownm, unitCol, unitRow, fzCol, fzRow, annoPer, fzAnno, ifgrp, grpSel,
                                rowFzAdd = 0) {
   suppressMessages(library(iheatmapr));
@@ -343,7 +343,7 @@ PlotHostHeatmap <- function(db, plotNm, scaleOpt = "row", smplDist = "euclidean"
 ## Two pages under /Secure/analysis/module8/: Stacked bar (copy of composition/taxa_abundance.xhtml)
 ## and Total resistance load (copy of composition/alpha_diversity.xhtml).
 ## Input: the Meteor2 gene-level summary output_<db>_as_genes_sum.tsv (annotation x samples).
-## ResistomeDo gives Jeff's stacked bar functions (mdp_utils.R, unchanged) that table, with the
+## M8ResistomeDo gives Jeff's stacked bar functions (mdp_utils.R, unchanged) that table, with the
 ## database's feature unit as the only rank, runs the call and puts the session's mbSet back.
 ## Agreed changes (Khoi 2026-12-12): small genes = the lowest X% by mean abundance go to Others
 ## (no counts in shotgun data; same rule as Module 7), labels on the plot cut at 40 characters,
@@ -353,14 +353,14 @@ PlotHostHeatmap <- function(db, plotNm, scaleOpt = "row", smplDist = "euclidean"
 .res.units <- c(mustard = "Gene family", resfinder = "Gene variant", resfinderfg = "Functional family",
                 dbcan_class = "CAZy class", dbcan = "CAZyme family");   # dbCAN: CAZyme profile (Khoi go 2026-12-13)
 
-.res.smpl <- function() {
+.m8_res_smpl <- function() {
   smpl <- mbSet$dataSet$sample_data;
   if (inherits(smpl, "sample_data")) smpl <- as(smpl, "data.frame");
   data.frame(smpl, check.names = FALSE);
 }
 
 # Gene-level table of one database, cut to the samples in the session's metadata.
-.res.table <- function(db, in.dir) {
+.m8_res_table <- function(db, in.dir) {
   if (!db %in% names(.res.units)) stop("Unknown database.", call. = FALSE);
   src <- if (db == "dbcan_class") "dbcan" else db;
   f <- file.path(in.dir, paste0("output_", src, "_as_genes_sum.tsv"));
@@ -370,9 +370,9 @@ PlotHostHeatmap <- function(db, plotNm, scaleOpt = "row", smplDist = "euclidean"
   m[is.na(m)] <- 0;
   ids <- trimws(as.character(d[[1]]));
   # CAZy classes: families summed by prefix (GH, GT, PL, CE, AA, CBM; SLH -> "Other"), as on the Host page
-  if (db == "dbcan_class") ids <- .host.cazy.class(ids);
+  if (db == "dbcan_class") ids <- .m8_host_cazy_class(ids);
   m <- rowsum(m, ids);
-  smpl <- .res.smpl();
+  smpl <- .m8_res_smpl();
   keep <- colnames(m)[colnames(m) %in% rownames(smpl)];
   if (length(keep) < 2) stop("The gene-level summary and the metadata share fewer than two samples.", call. = FALSE);
   m <- m[, keep, drop = FALSE];
@@ -382,7 +382,7 @@ PlotHostHeatmap <- function(db, plotNm, scaleOpt = "row", smplDist = "euclidean"
 }
 
 # Plot labels: at most 40 characters, cut with "..." (same limit as Module 7); kept unique.
-.res.labels <- function(ids, max = 40) {
+.m8_res_labels <- function(ids, max = 40) {
   s <- ifelse(nchar(ids) > max, paste0(substr(ids, 1, max - 1), "…"), ids);
   dup <- s %in% s[duplicated(s)];
   s[dup] <- paste0(s[dup], " [", seq_len(sum(dup)), "]");
@@ -391,7 +391,7 @@ PlotHostHeatmap <- function(db, plotNm, scaleOpt = "row", smplDist = "euclidean"
 
 # Abundance cut-off for "Merging small genes": genes whose mean abundance is in the lowest pct %
 # fall below it. Jeff's functions compare totals (sum over the samples), which rank the same as means.
-.res.cutoff <- function(tot, pct) {
+.m8_res_cutoff <- function(tot, pct) {
   s <- sort(tot);
   k <- floor(length(s) * pct / 100);
   if (k < 1) return(0);
@@ -400,7 +400,7 @@ PlotHostHeatmap <- function(db, plotNm, scaleOpt = "row", smplDist = "euclidean"
 }
 
 # Size of the interactive plot: PlotTaxaAundanceBar's own rule for its image (mdp_utils.R).
-.res.size <- function(json, nsmpl) {
+.m8_res_size <- function(json, nsmpl) {
   if (!file.exists(json)) return(invisible(FALSE));
   j <- tryCatch(jsonlite::fromJSON(json, simplifyVector = FALSE), error = function(e) NULL);
   if (is.null(j) || is.null(j$x$layout)) return(invisible(FALSE));
@@ -418,11 +418,11 @@ PlotHostHeatmap <- function(db, plotNm, scaleOpt = "row", smplDist = "euclidean"
 #'@param in.dir folder holding output_<db>_as_genes_sum.tsv
 #'@param pct "Merging small genes": percent of genes (lowest mean abundance) put in Others
 #'@param call the PlotTaxa... call (Jeff's arguments); its count cut-off is the variable .res.cnt
-ResistomeDo <- function(db, in.dir, pct, call) {
+M8ResistomeDo <- function(db, in.dir, pct, call) {
   if (!exists("PlotTaxaAundanceBar", mode = "function")) .load.scripts.on.demand("mdp_utils.Rc");
   suppressMessages(library(phyloseq));
   saved <- mbSet;
-  t <- .res.table(db, in.dir);
+  t <- .m8_res_table(db, in.dir);
   m <- t$m; smpl <- t$smpl;
   cl <- substitute(call);
   fn <- if (is.call(cl)) as.character(cl[[1]]) else "";
@@ -431,21 +431,21 @@ ResistomeDo <- function(db, in.dir, pct, call) {
     s <- as.character(eval(cl[[5]], parent.frame()));
     if (s %in% colnames(m)) tot <- m[, s];
   }
-  assign(".res.cnt", .res.cutoff(tot, pct), envir = .GlobalEnv);
-  # "Show the top n" (Khoi review 2026-12-13): same rule as Module 7 (.sr.cut in ctx_module_abundance.R):
+  assign(".res.cnt", .m8_res_cutoff(tot, pct), envir = .GlobalEnv);
+  # "Show the top n" (Khoi review 2026-12-13): same rule as Module 7 (.sr_cut in sr_plots.R):
   # the cut-off falls under the n-th gene, so exactly n genes are drawn plus Others; with n >= the
   # number of genes every gene is shown (genes absent from the selected sample go to Others). Jeff's "merge" mode then runs with that cut-off.
   args <- as.list(cl);
   oi <- which(vapply(args, function(a) is.character(a) && length(a) == 1 && a %in% c("top", "bottom"), TRUE));
   if (length(oi) == 1 && args[[oi]] == "top") {
-    if (!exists(".sr.cut", mode = "function")) .load.scripts.on.demand("ctx_module_abundance.Rc");
+    if (!exists(".sr_cut", mode = "function")) .load.scripts.on.demand("sr_plots.Rc");
     n <- suppressWarnings(as.numeric(eval(args[[oi - 1]], parent.frame())));
     if (!is.na(n)) {
       cl[[oi]] <- "bottom";
-      assign(".res.cnt", .sr.cut(tot, top = n), envir = .GlobalEnv);
+      assign(".res.cnt", .sr_cut(tot, top = n), envir = .GlobalEnv);
     }
   }
-  tax <- matrix(.res.labels(rownames(m)), ncol = 1, dimnames = list(rownames(m), .res.units[[db]]));
+  tax <- matrix(.m8_res_labels(rownames(m)), ncol = 1, dimnames = list(rownames(m), .res.units[[db]]));
   ms <- saved;
   ms$module.type <- "mdp";
   ms$dataSet$filt.data <- m;
@@ -457,14 +457,14 @@ ResistomeDo <- function(db, in.dir, pct, call) {
   }, add = TRUE);
   assign("mbSet", ms, envir = .GlobalEnv);
   img <- tryCatch(as.character(eval(cl[[3]], parent.frame())), error = function(e) "");
-  # Two of Jeff's views fail on single-rank tables; the Module 7 copies (ctx_module_abundance.R) run
+  # Two of Jeff's views fail on single-rank tables; the shared copies (sr_plots.R) run
   # instead, as on the Module abundance Stacked bar. Jeff's pages keep his functions.
   if (fn %in% c("PlotSampleTaxaAundanceBar", "PlotTaxaAbundanceArea")) {
-    if (!exists(".ma.sample.bar", mode = "function")) .load.scripts.on.demand("ctx_module_abundance.Rc");
-    cl[[1]] <- as.name(if (fn == "PlotSampleTaxaAundanceBar") ".ma.sample.bar" else ".ma.area");
+    if (!exists(".sr_sample_bar", mode = "function")) .load.scripts.on.demand("sr_plots.Rc");
+    cl[[1]] <- as.name(if (fn == "PlotSampleTaxaAundanceBar") ".sr_sample_bar" else ".sr_area");
   }
   res <- eval(cl, parent.frame());
-  if (isTRUE(res == 1) && fn != "PlotSampleTaxaAundanceBar" && length(img) == 1 && nzchar(img)) .res.size(paste0(img, ".json"), ncol(m));
+  if (isTRUE(res == 1) && fn != "PlotSampleTaxaAundanceBar" && length(img) == 1 && nzchar(img)) .m8_res_size(paste0(img, ".json"), ncol(m));
   res;
 }
 
@@ -473,10 +473,10 @@ ResistomeDo <- function(db, in.dir, pct, call) {
 #'PlotAlphaBoxData's code with the y label "Total resistance load:"; statistics = Jeff's
 #'PerformAlphaDiversityComp (tt = Welch T-test/ANOVA, nonpar = Mann-Whitney/Kruskal-Wallis).
 #'@return the statistics line shown above the plots
-PlotResistomeLoad <- function(db, in.dir, sampleName, boxName, metadata, colors = "default", opt = "tt",
+M8PlotResistomeLoad <- function(db, in.dir, sampleName, boxName, metadata, colors = "default", opt = "tt",
                               pairwise = "true", format = "png", dpi = default.dpi) {
   suppressMessages({library(ggplot2); library(viridis)});
-  t <- .res.table(db, in.dir);
+  t <- .m8_res_table(db, in.dir);
   smpl <- t$smpl;
   if (is.null(metadata) || !metadata %in% colnames(smpl)) stop("Please specify sample variable.", call. = FALSE);
   lab <- paste0("Total load (", c(mustard = "MUSTARD", resfinder = "ResFinder", resfinderfg = "ResFinderFG")[[db]], ")");
@@ -552,20 +552,20 @@ PlotResistomeLoad <- function(db, in.dir, sampleName, boxName, metadata, colors 
 ##################################################
 ## CAZyme profile (PLAN_3.0_species-resolved-shotgun-modules.md line 178; Khoi go 2026-12-13)
 ## Heatmap = copy of clustering/heatmap.xhtml drawn with PlotHeatmap's settings (iheatmapr, shared
-## .host.heatmap.draw); Stacked bar = the Resistome Stacked bar (ResistomeDo) on the dbCAN table.
+## .m8_host_heatmap_draw); Stacked bar = the Resistome Stacked bar (M8ResistomeDo) on the dbCAN table.
 ## Input: output_dbcan_as_genes_sum.tsv; level "dbcan_class" (CAZy classes) or "dbcan" (CAZyme families).
 ###################################################
 
 #'CAZyme heatmap: all classes or families x samples, samples annotated with the metadata
-PlotCazymeHeatmap <- function(level, in.dir, plotNm, scaleOpt = "row", smplDist = "euclidean", clstDist = "ward.D",
+M8PlotCazymeHeatmap <- function(level, in.dir, plotNm, scaleOpt = "row", smplDist = "euclidean", clstDist = "ward.D",
                               palette = "bwm", metadata = "NA", doclust = "F", showColnm = "T", showRownm = "T",
                               unitCol = 10, unitRow = 10, fzCol = 10, fzRow = 10, annoPer = 2, fzAnno = 8,
                               ifgrp = "F", grpSel = "NA") {
   set.seed(2805614);
-  t <- .res.table(level, in.dir);
+  t <- .m8_res_table(level, in.dir);
   data1 <- t$m[apply(t$m, 1, sd) > 0, , drop = FALSE];
   if (nrow(data1) < 2) stop("Too few CAZymes vary across the samples to draw a heatmap.", call. = FALSE);
-  m <- .host.meta(metadata);
+  m <- .m8_host_meta(metadata);
   annotation <- m$smpl[colnames(data1), , drop = FALSE];
   ind <- which(!colnames(annotation) %in% c(m$meta.nm, "sample_id"));
   if (length(ind) > 0) {
@@ -576,8 +576,8 @@ PlotCazymeHeatmap <- function(level, in.dir, plotNm, scaleOpt = "row", smplDist 
   annotation <- annotation[, GetDiscreteInx(annotation), drop = FALSE];
   data1 <- data1[, rownames(annotation), drop = FALSE];
   fast.write(data1, file = paste0("cazyme_heatmap_", level, ".csv"));   # full names in the download
-  rownames(data1) <- .res.labels(rownames(data1));
-  .host.heatmap.draw(data1, annotation, FALSE, plotNm, scaleOpt, smplDist, clstDist, palette,
+  rownames(data1) <- .m8_res_labels(rownames(data1));
+  .m8_host_heatmap_draw(data1, annotation, FALSE, plotNm, scaleOpt, smplDist, clstDist, palette,
                      doclust, showColnm, showRownm, unitCol, unitRow, fzCol, fzRow, annoPer, fzAnno, ifgrp, grpSel);
 }
 
@@ -597,8 +597,8 @@ M8DiffReset <- function() {
 }
 
 # mbSet copy whose processed tables are the feature set (rows = features, columns = samples)
-.m8.diff.mbset <- function(db, in.dir, base) {
-  m <- .res.table(db, in.dir)$m;
+.m8_diff_mbset <- function(db, in.dir, base) {
+  m <- .m8_res_table(db, in.dir)$m;
   smpl <- tryCatch(sample_data(base$dataSet$proc.phyobj), error = function(e) NULL);
   if (is.null(smpl)) smpl <- sample_data(base$dataSet$sample_data);
   keep <- intersect(sample_names(smpl), colnames(m));
@@ -620,7 +620,7 @@ M8DiffSwap <- function(dir, db = "", in.dir = "") {
   if (dir == "in") {
     if (exists("saved", envir = .m8.diff, inherits = FALSE)) M8DiffSwap("out");
     key <- paste0("mb_", db);
-    if (!exists(key, envir = .m8.diff, inherits = FALSE)) assign(key, .m8.diff.mbset(db, in.dir, mbSet), envir = .m8.diff);
+    if (!exists(key, envir = .m8.diff, inherits = FALSE)) assign(key, .m8_diff_mbset(db, in.dir, mbSet), envir = .m8.diff);
     assign("saved", mbSet, envir = .m8.diff);
     assign("db", db, envir = .m8.diff);
     assign("mbSet", get(key, envir = .m8.diff), envir = .GlobalEnv);
@@ -641,8 +641,8 @@ M8DiffDo <- function(db, in.dir, call) {
 
 #'Total resistance load, Pairwise table View (Khoi 2026-12-14): Jeff's PlotBoxData (Feature View
 #'dialog) on the load of the two groups in the row; the session's mbSet is put back.
-PlotResistomePairBox <- function(db, in.dir, metadata, pair, boxName, plotType = "violin", format = "png", dpi = default.dpi) {
-  t <- .res.table(db, in.dir);
+M8PlotResistomePairBox <- function(db, in.dir, metadata, pair, boxName, plotType = "violin", format = "png", dpi = default.dpi) {
+  t <- .m8_res_table(db, in.dir);
   smpl <- t$smpl;
   if (is.null(metadata) || !metadata %in% colnames(smpl)) stop("Please specify sample variable.", call. = FALSE);
   g <- trimws(strsplit(pair, " vs\\.? ")[[1]]);
