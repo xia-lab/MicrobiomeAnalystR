@@ -1354,8 +1354,7 @@ PlotRareCurve <- function(mbSetObj, graphName, variable){
   # taxa_are_rows is missing, with no default"), and an otu_table dies in sample_data() ("sam_data
   # slot is empty"). So the rarefaction curve could not be drawn at all. This is the construction
   # the box-plot path uses (general_anal.R:472): counts as uploaded, taxa in rows, the sample table
-  # from proc.phyobj. taxa_names is restored afterwards because .counts.or.as.uploaded() goes
-  # through apply(), which drops the rownames.
+  # from proc.phyobj. taxa_names is set from filt.data afterwards, as the other callers do.
   counts <- .counts.or.as.uploaded(mbSetObj, mbSetObj$dataSet$filt.data);
   data <- merge_phyloseq(otu_table(counts, taxa_are_rows = TRUE),
                          sample_data(mbSetObj$dataSet$proc.phyobj, errorIfNULL = TRUE));

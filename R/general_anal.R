@@ -599,17 +599,7 @@ PerformMetagenomeSeqAnal<-function(mbSetObj, variable, p.lvl, shotgunid, taxrank
   filt.dataphy <- filt.dataphy[,colnames(filt.dataphy) %in% rownames(sample_table)]
   }
  
-  # 2026-12-14 (Species-Resolved, Khoi agreed): metagenomeSeq needs counts. Data that are not whole
-  # numbers (relative abundance, fractions, percentages, CPM) are scaled per sample to 1,000,000 before
-  # rounding, so they do not all become 0; count data are unchanged.
-  filt.dataphy <- as.matrix(filt.dataphy);
-  if (any(abs(filt.dataphy - round(filt.dataphy)) > 1e-8, na.rm = TRUE)) {
-    cs <- colSums(filt.dataphy, na.rm = TRUE); cs[cs <= 0] <- 1;
-    filt.dataphy <- round(sweep(filt.dataphy, 2, cs, "/") * 1e6);
-  }
-  # Khoi 2026-12-15: round to whole numbers only for counts; relative abundances (e.g. HUMAnN, all < 1) would all become 0
-  filt.dataphy <- as.matrix(filt.dataphy);
-  if (isTRUE(all(filt.dataphy == round(filt.dataphy), na.rm = TRUE))) filt.dataphy <- apply(filt.dataphy, 2, as.integer);
+  filt.dataphy <- .counts.or.as.uploaded(mbSetObj, filt.dataphy);
   filt.dataphy <- otu_table(filt.dataphy,taxa_are_rows =TRUE);
 
   filt.dataphy <- merge_phyloseq(filt.dataphy, sample_table);
@@ -1296,6 +1286,13 @@ PerformRNAseqDE<-function(mbSetObj, opts, p.lvl, variable, shotgunid, taxrank, f
 
 .run.deseq<-function(mbSetObj, opts, p.lvl, variable, shotgunid, taxrank, fc.thresh=0, comp1=1, comp2=2){
   data <- .prepare_rnaseq(mbSetObj, opts, p.lvl, variable, shotgunid, taxrank, fc.thresh, comp1, comp2)
+  # The table is analysed as uploaded, never rounded: DESeq2 takes whole numbers only, so a table of other values is refused here
+  # with the reason (DESeq2's own message, "some values in assay are not integers", does not say what to do).
+  if(!.is.whole(as(otu_table(data), "matrix"))){
+    AddErrMsg(paste0("DESeq2 models read counts, and this table has values that are not whole numbers (relative abundances, RPK or other ",
+                     "scaled values), which are analysed as uploaded. Use edgeR, LinDA, the t-test or the Wilcoxon rank-sum test instead."));
+    return(0);
+  }
   mbSetObj = .get.mbSetObj(mbSetObj);
   claslbl <- as.factor(sample_data(mbSetObj$dataSet$norm.phyobj)[[variable]]);
   if(length(claslbl) > 120){
@@ -1419,9 +1416,7 @@ PerformRNAseqDE<-function(mbSetObj, opts, p.lvl, variable, shotgunid, taxrank, f
   # build phyloslim obj in fly
 
   filt.dataphy <- mbSetObj$dataSet$filt.data;
-  # Khoi 2026-12-15: round to whole numbers only for counts; relative abundances (e.g. HUMAnN, all < 1) would all become 0
-  filt.dataphy <- as.matrix(filt.dataphy);
-  if (isTRUE(all(filt.dataphy == round(filt.dataphy), na.rm = TRUE))) filt.dataphy <- apply(filt.dataphy, 2, as.integer);
+  filt.dataphy <- .counts.or.as.uploaded(mbSetObj, filt.dataphy);
   filt.dataphy <- otu_table(filt.dataphy, taxa_are_rows =TRUE);
   sample_table <- sample_data(mbSetObj$dataSet$proc.phyobj, errorIfNULL=TRUE);
   filt.dataphy <- merge_phyloseq(filt.dataphy, sample_table);
@@ -3790,12 +3785,17 @@ SetKEGGNetVisOpt <- function(mbSetObj, nm){
   return(.set.mbSetObj(mbSetObj));
 }
 
-# A table uploaded as Normalized data keeps its values: rounding to integers, which the count
-# models need, turns relative abundances into zeros. So does any table that is not whole numbers
-# (HUMAnN output in RPK, relative abundances not flagged as Normalized data).
+# Whole numbers, allowing for the floating-point error of our own computing (3.0000000000000004 after a sum).
+.is.whole <- function(dat){
+  !any(abs(dat - round(dat)) > 1e-8, na.rm = TRUE)
+}
+
+# The table as uploaded: values are never rounded, scaled or truncated, whether the table holds counts, relative abundances
+# or RPK, and whether or not it was uploaded as Normalized data. Only whole numbers are rounded, which clears the
+# floating-point error of our own computing and changes no value. mbSetObj is kept for the callers.
 .counts.or.as.uploaded <- function(mbSetObj, dat){
   dat <- as.matrix(dat);
-  if(.is.normalized.input(mbSetObj) || !isTRUE(all(dat == round(dat), na.rm = TRUE))) dat else apply(dat, 2, as.integer)
+  if(.is.whole(dat)) round(dat) else dat
 }
 
 .counts.only.msg <- function(method){
