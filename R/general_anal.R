@@ -371,7 +371,8 @@ PerformUnivarTest <- function(mbSetObj=NA, variable, p.lvl=0.05, shotgunid=NA, t
   fast.write(resTable, file="univar_test_output.csv");
 
   #getting log2fc from edgeR
-  if(!is.null(mbSetObj$analSet$rnaseq$resTable.edger.all)& mbSetObj[["analSet"]][["var.type"]]== variable & mbSetObj[["analSet"]][["rnaseq.taxalvl"]]==taxrank){
+  # 2026-12-14 (Species-Resolved, Khoi agreed): isTRUE/&& so the check works when EdgeR has not been run
+  if(isTRUE(!is.null(mbSetObj$analSet$rnaseq$resTable.edger.all) && mbSetObj[["analSet"]][["var.type"]]== variable && mbSetObj[["analSet"]][["rnaseq.taxalvl"]]==taxrank)){
   edger_df <- mbSetObj$analSet$rnaseq$resTable.edger.all
   resTable_logFC <- edger_df[match(rownames(resTable), rownames(edger_df)), 'log2FC']
   resTable_logCPM <- edger_df[match(rownames(resTable), rownames(edger_df)), 'logCPM']
@@ -425,7 +426,9 @@ PerformUnivarTest <- function(mbSetObj=NA, variable, p.lvl=0.05, shotgunid=NA, t
   claslbl_boxplot <- as.factor(sample_data(mbSetObj$dataSet$norm.phyobj)[[variable]]);
   # build phyloslim obj in fly
   filt.dataphy <- mbSetObj$dataSet$filt.data;
-  filt.dataphy <- apply(filt.dataphy, 2, as.integer);
+  # Khoi 2026-12-15: round to whole numbers only for counts; relative abundances (e.g. HUMAnN, all < 1) would all become 0
+  filt.dataphy <- as.matrix(filt.dataphy);
+  if (isTRUE(all(filt.dataphy == round(filt.dataphy), na.rm = TRUE))) filt.dataphy <- apply(filt.dataphy, 2, as.integer);
   filt.dataphy <- otu_table(filt.dataphy, taxa_are_rows =TRUE);
   sample_table_boxplot <- sample_data(mbSetObj$dataSet$proc.phyobj, errorIfNULL=TRUE);
   filt.dataphy <- merge_phyloseq(filt.dataphy, sample_table_boxplot);
@@ -530,7 +533,17 @@ PerformMetagenomeSeqAnal<-function(mbSetObj, variable, p.lvl, shotgunid, taxrank
   filt.dataphy <- filt.dataphy[,colnames(filt.dataphy) %in% rownames(sample_table)]
   }
  
-  filt.dataphy <- apply(filt.dataphy,2,as.integer);
+  # 2026-12-14 (Species-Resolved, Khoi agreed): metagenomeSeq needs counts. Data that are not whole
+  # numbers (relative abundance, fractions, percentages, CPM) are scaled per sample to 1,000,000 before
+  # rounding, so they do not all become 0; count data are unchanged.
+  filt.dataphy <- as.matrix(filt.dataphy);
+  if (any(abs(filt.dataphy - round(filt.dataphy)) > 1e-8, na.rm = TRUE)) {
+    cs <- colSums(filt.dataphy, na.rm = TRUE); cs[cs <= 0] <- 1;
+    filt.dataphy <- round(sweep(filt.dataphy, 2, cs, "/") * 1e6);
+  }
+  # Khoi 2026-12-15: round to whole numbers only for counts; relative abundances (e.g. HUMAnN, all < 1) would all become 0
+  filt.dataphy <- as.matrix(filt.dataphy);
+  if (isTRUE(all(filt.dataphy == round(filt.dataphy), na.rm = TRUE))) filt.dataphy <- apply(filt.dataphy, 2, as.integer);
   filt.dataphy <- otu_table(filt.dataphy,taxa_are_rows =TRUE);
 
   filt.dataphy <- merge_phyloseq(filt.dataphy, sample_table);
@@ -662,7 +675,8 @@ PerformMetagenomeSeqAnal<-function(mbSetObj, variable, p.lvl, shotgunid, taxrank
   }
  
   #getting log2fc from edgeR
-  if(!is.null(mbSetObj$analSet$rnaseq$resTable.edger.all)& mbSetObj[["analSet"]][["var.type"]]== variable & mbSetObj[["analSet"]][["rnaseq.taxalvl"]]==taxrank){
+  # 2026-12-14 (Species-Resolved, Khoi agreed): isTRUE/&& so the check works when EdgeR has not been run
+  if(isTRUE(!is.null(mbSetObj$analSet$rnaseq$resTable.edger.all) && mbSetObj[["analSet"]][["var.type"]]== variable && mbSetObj[["analSet"]][["rnaseq.taxalvl"]]==taxrank)){
   edger_df <- mbSetObj$analSet$rnaseq$resTable.edger.all
      if(model=="ffm"){
   resTable_logFC <- edger_df[match(rownames(resTable), rownames(edger_df)), 'log2FC']
@@ -1324,7 +1338,9 @@ PerformRNAseqDE<-function(mbSetObj, opts, p.lvl, variable, shotgunid, taxrank, f
   # build phyloslim obj in fly
 
   filt.dataphy <- mbSetObj$dataSet$filt.data;
-  filt.dataphy <- apply(filt.dataphy, 2, as.integer);
+  # Khoi 2026-12-15: round to whole numbers only for counts; relative abundances (e.g. HUMAnN, all < 1) would all become 0
+  filt.dataphy <- as.matrix(filt.dataphy);
+  if (isTRUE(all(filt.dataphy == round(filt.dataphy), na.rm = TRUE))) filt.dataphy <- apply(filt.dataphy, 2, as.integer);
   filt.dataphy <- otu_table(filt.dataphy, taxa_are_rows =TRUE);
   sample_table <- sample_data(mbSetObj$dataSet$proc.phyobj, errorIfNULL=TRUE);
   filt.dataphy <- merge_phyloseq(filt.dataphy, sample_table);
@@ -1951,7 +1967,9 @@ PerformANCOMBC2 <- function(mbSetObj, analysis.var, is.norm = "false",
   if(mbSetObj$module.type == "sdp") {
     taxrank <- "OTU"
     data <- mbSetObj$dataSet$norm.phyobj
-    data1 <- as.matrix(otu_table(data))
+    # as(, "matrix"): as.matrix() keeps phyloseq's otu_table class, and the multi-group branch then
+    # fails in lm()/summary() ("assignment of an object of class numeric ... otu_table") (2026-12-13)
+    data1 <- as(otu_table(data), "matrix")
   } else {
     if(!exists("phyloseq_objs")) {
       phyloseq_objs <- ov_qs_read("phyloseq_objs.qs")
@@ -2005,7 +2023,9 @@ PerformANCOMBC2 <- function(mbSetObj, analysis.var, is.norm = "false",
   # Boxplot data — mirrors PerformUnivarTest preparation
   taxrank_boxplot <- if(mbSetObj$module.type == "sdp") "OTU" else taxrank
   filt.dataphy <- mbSetObj$dataSet$filt.data
-  filt.dataphy <- apply(filt.dataphy, 2, as.integer)
+  # Khoi 2026-12-15: round to whole numbers only for counts; relative abundances (e.g. HUMAnN, all < 1) would all become 0
+  filt.dataphy <- as.matrix(filt.dataphy);
+  if (isTRUE(all(filt.dataphy == round(filt.dataphy), na.rm = TRUE))) filt.dataphy <- apply(filt.dataphy, 2, as.integer)
   filt.dataphy <- otu_table(filt.dataphy, taxa_are_rows = TRUE)
   sample_table_boxplot <- sample_data(mbSetObj$dataSet$proc.phyobj, errorIfNULL = TRUE)
   filt.dataphy <- merge_phyloseq(filt.dataphy, sample_table_boxplot)

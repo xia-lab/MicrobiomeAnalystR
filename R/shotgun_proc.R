@@ -274,27 +274,112 @@ ReadMeteorResults <- function(merged.dir, prefix = "output"){
 #'Pack merged Meteor2 tables for upload
 #'@description Writes a zip file with the merged species, taxonomy, module, module
 #'completeness and function tables (gene tables are left out) for upload to
-#'MicrobiomeAnalyst.
+#'MicrobiomeAnalyst. For a full catalogue, the complete module definition library
+#'bundled with Meteor2 is exported as `<prefix>_modules_definition_full.tsv` so
+#'modules that appear when the completeness threshold is lowered still have names.
 #'@param merged.dir Folder with the merged tables.
 #'@param zip.file Path of the zip file to write.
 #'@param prefix File prefix used by 'meteor merge' (default "output").
+#'@param meteor.bin Path to the meteor executable; NULL to search. Used only to
+#'export the complete module definitions for a full-catalogue bundle.
+#'@param include.module.definitions TRUE to add Meteor2's complete module definition
+#'table to a full-catalogue bundle. Light-catalogue bundles have no module tables and
+#'do not need Meteor2 to be installed when they are packed.
 #'@return The path of the zip file (invisibly).
 #'@export
-PackMeteorResults <- function(merged.dir, zip.file, prefix = "output"){
-  fls <- list.files(merged.dir, pattern = paste0("^", prefix, "_.*\\.tsv$"));
+PackMeteorResults <- function(merged.dir, zip.file, prefix = "output", meteor.bin = NULL,
+                              include.module.definitions = TRUE){
+  all.files <- list.files(merged.dir);
+  fls <- all.files[startsWith(all.files, paste0(prefix, "_")) & endsWith(all.files, ".tsv")];
   fls <- fls[!grepl(paste0("^", prefix, "_(genes|raw)\\.tsv$"), fls)];
   if(!any(fls == paste0(prefix, "_msp.tsv"))){
     stop("No ", prefix, "_msp.tsv in ", merged.dir, ".");
   }
+
+  stage.dir <- tempfile("meteor_bundle_");
+  dir.create(stage.dir);
+  on.exit(unlink(stage.dir, recursive = TRUE, force = TRUE), add = TRUE);
+  if(!all(file.copy(file.path(merged.dir, fls), stage.dir))){
+    stop("Could not copy the merged Meteor2 tables into the temporary bundle folder.");
+  }
+
+  completeness.name <- paste0(prefix, "_modules_completeness.tsv");
+  full.definition.name <- paste0(prefix, "_modules_definition_full.tsv");
+  if(isTRUE(include.module.definitions) && completeness.name %in% fls){
+    full.definition.path <- file.path(stage.dir, full.definition.name);
+    .export.meteor.module.definitions(full.definition.path, meteor.bin);
+
+    definitions <- utils::read.delim(full.definition.path, check.names = FALSE,
+                                     quote = "", comment.char = "", stringsAsFactors = FALSE);
+    required <- c("id", "type", "name", "definition");
+    if(!all(required %in% colnames(definitions)) || anyDuplicated(definitions$id)){
+      stop("Meteor2's complete module definition table is invalid.");
+    }
+    completeness <- utils::read.delim(file.path(merged.dir, completeness.name),
+                                      check.names = FALSE, quote = "", comment.char = "",
+                                      stringsAsFactors = FALSE);
+    if(!"mod_id" %in% colnames(completeness)){
+      stop(completeness.name, " has no mod_id column.");
+    }
+    missing <- setdiff(unique(completeness$mod_id), definitions$id);
+    if(length(missing) > 0){
+      stop("The complete Meteor2 definition table is missing module IDs: ",
+           paste(utils::head(missing, 5), collapse = ", "), ".");
+    }
+    fls <- c(setdiff(fls, full.definition.name), full.definition.name);
+  }
+
   zip.file <- file.path(normalizePath(dirname(zip.file)), basename(zip.file));
-  old.wd <- setwd(merged.dir);
-  on.exit(setwd(old.wd));
+  old.wd <- setwd(stage.dir);
+  on.exit(setwd(old.wd), add = TRUE);
   if(file.exists(zip.file)){
     file.remove(zip.file);
   }
   utils::zip(zip.file, fls, flags = "-q -j");
   message("Wrote ", zip.file, " (", length(fls), " tables)");
   return(invisible(zip.file));
+}
+
+# Export the module library bundled with the same Meteor2 installation used for
+# profiling. Meteor2 already depends on pandas and pyarrow, so no new R package is
+# needed to convert its Feather file to a portable TSV table.
+.export.meteor.module.definitions <- function(output.file, meteor.bin = NULL){
+  tools <- CheckMeteor(meteor.bin);
+  python.names <- if(.Platform$OS.type == "windows") c("python.exe", "python3.exe") else c("python", "python3");
+  python.candidates <- c(
+    file.path(dirname(tools$meteor), python.names),
+    file.path(dirname(dirname(tools$meteor)), python.names)
+  );
+  python <- python.candidates[file.exists(python.candidates)][1];
+  if(is.na(python)){
+    stop("Python was not found next to ", tools$meteor,
+         "; it is needed to export Meteor2's complete module definitions.");
+  }
+
+  code <- paste(
+    "from importlib.resources import files",
+    "from pathlib import Path",
+    "import pandas as pd, pyarrow as pa, sys",
+    "pa.set_cpu_count(2)",
+    "source = Path(str(files('meteor') / 'data/modules_definition.feather'))",
+    "pd.read_feather(source).to_csv(sys.argv[1], sep='\\t', index=False)",
+    sep = "; "
+  );
+  output.file <- normalizePath(output.file, mustWork = FALSE);
+  out <- suppressWarnings(system2(
+    python,
+    c("-c", shQuote(code), shQuote(output.file)),
+    stdout = TRUE,
+    stderr = TRUE,
+    env = c("OMP_NUM_THREADS=2", "OPENBLAS_NUM_THREADS=2", "MKL_NUM_THREADS=2", "ARROW_NUM_THREADS=2")
+  ));
+  status <- attr(out, "status");
+  if(is.null(status)) status <- 0L;
+  if(!identical(as.integer(status), 0L) || !file.exists(output.file)){
+    stop("Could not export Meteor2's complete module definitions:\n",
+         paste(utils::tail(out, 15), collapse = "\n"));
+  }
+  invisible(output.file);
 }
 
 # Run one meteor command; the output is appended to log.file and the tail is shown on failure
