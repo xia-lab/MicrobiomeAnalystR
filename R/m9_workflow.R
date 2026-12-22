@@ -1,0 +1,752 @@
+#'Strain Tracking: the step-by-step workflow (upload, integrity check, strain settings, analyses)
+#'@description Functions called from the Strain Tracking pages (Secure/strain/*.xhtml, ctx/StrainBean.java).
+#'They keep the session's state in `.m9.set` and call the strain statistics of m9_strain.R. Each M9* function
+#'either returns a simple value (a status string, a named vector or a data frame of character columns) or stops
+#'with a message for the page. The uploaded tables are analysed as uploaded; numbers are rounded only in the
+#'tables built here for display. Images are written to the working directory as <imgName>.<format>, and
+#'result tables as strain_*.csv, so the Downloads page lists them.
+
+.m9_wf_limits <- list(species = 500L, samples = 60L, comparisons = 5e5)
+
+.m9_wf_get <- function() {
+  if (!exists(".m9.set", envir = .GlobalEnv)) stop("Upload the strain tables first.", call. = FALSE)
+  get(".m9.set", envir = .GlobalEnv)
+}
+
+.m9_wf_put <- function(x) assign(".m9.set", x, envir = .GlobalEnv)
+
+.m9_wf_or <- function(a, b) ifelse(is.na(a), b, a)
+
+.m9_wf_need <- function(x, what) {
+  if (is.null(x[[what]])) {
+    stop(switch(what,
+                settings = "Submit the strain settings first.",
+                classified = "Submit the strain settings first.",
+                sharing = "Compute strain sharing first.",
+                persistence = "Compute strain persistence first.",
+                transmission = "Compute strain transmission first.",
+                permanova = "Compute the population structure first.",
+                paste("Missing", what)), call. = FALSE)
+  }
+  x[[what]]
+}
+
+# A plain-text table as uploaded: every column kept as text.
+.m9_wf_table <- function(path, name) {
+  sep <- if (grepl("\\.csv$", name, ignore.case = TRUE)) "," else "\t"
+  utils::read.table(path, header = TRUE, sep = sep, quote = '"', comment.char = "",
+                    check.names = FALSE, colClasses = "character",
+                    na.strings = c("", "NA", "NaN"), fileEncoding = "UTF-8-BOM")
+}
+
+.m9_wf_some <- function(x, n = 5L) {
+  x <- unique(as.character(x))
+  paste0(paste(utils::head(x, n), collapse = ", "), if (length(x) > n) paste0(" and ", length(x) - n, " more") else "")
+}
+
+# Display only: 3 significant digits.
+.m9_wf_fmt <- function(x, digits = 3L) {
+  ifelse(is.na(x), "", formatC(signif(x, digits), digits = digits, format = "g"))
+}
+
+.m9_wf_p <- function(x) ifelse(is.na(x), "", ifelse(x < 1e-4, formatC(x, digits = 2L, format = "e"),
+                                                    formatC(x, digits = 4L, format = "f")))
+
+.m9_wf_label <- function(set, msp) {
+  sp <- unname(set$labels[msp])
+  ifelse(is.na(sp), msp, paste0(sp, " (", msp, ")"))
+}
+
+.m9_wf_write <- function(x, file) {
+  utils::write.csv(x, file, row.names = FALSE, na = "")
+  file
+}
+
+.m9_wf_device <- function(imgName, format, dpi, width, height) {
+  if (!format %in% c("png", "pdf", "svg", "tiff")) stop("Unsupported image format.", call. = FALSE)
+  file <- paste0(imgName, ".", format)
+  if (identical(format, "svg")) {
+    grDevices::svg(file, width = width, height = height)
+  } else if (requireNamespace("Cairo", quietly = TRUE)) {
+    Cairo::Cairo(file = file, unit = "in", dpi = dpi, width = width, height = height, type = format, bg = "white")
+  } else if (identical(format, "pdf")) {
+    grDevices::pdf(file, width = width, height = height)
+  } else {
+    grDevices::png(file, width = width, height = height, units = "in", res = dpi)
+  }
+  file
+}
+
+.m9_wf_palette <- function(values) {
+  groups <- sort(unique(values[!is.na(values)]))
+  if (!length(groups)) return(character())
+  stats::setNames(grDevices::hcl.colors(max(2L, length(groups)), "Dark 3")[seq_along(groups)], groups)
+}
+
+.m9_wf_empty_plot <- function(text) {
+  graphics::plot.new(); graphics::text(0.5, 0.5, text)
+  "OK"
+}
+
+# Sample IDs named in the comparison tables, without validating anything else (for a clear error message).
+.m9_wf_comparison_samples <- function(dir, files) {
+  unique(unlist(lapply(files, function(f) {
+    x <- utils::read.delim(file.path(dir, f), colClasses = "character", quote = "", comment.char = "",
+                           check.names = FALSE)
+    c(x$sample1, x$sample2)
+  }), use.names = FALSE))
+}
+
+#' Read the uploaded strain tables into the session (Data Upload)
+#' @param dir Folder (relative to the working directory) holding manifest.csv, the strain tables, and the
+#' uploaded metadata and taxonomy saved as `metadata` and `taxonomy`.
+#' @param metadata.name,taxonomy.name The file names as uploaded (their extension gives the separator).
+#' @return "OK"; stops with the reason when the inputs are inconsistent.
+M9ReadUpload <- function(dir, metadata.name, taxonomy.name) {
+  if (exists(".m9.set", envir = .GlobalEnv)) rm(".m9.set", envir = .GlobalEnv)
+  meta <- .m9_wf_table(file.path(dir, "metadata"), metadata.name)
+  tax <- .m9_wf_table(file.path(dir, "taxonomy"), taxonomy.name)
+  names(meta) <- trimws(names(meta)); names(tax) <- trimws(names(tax))
+  miss <- setdiff(c("sample_id", "subject_id", "timepoint"), names(meta))
+  if (length(miss)) {
+    stop("The sample metadata needs the columns sample_id, subject_id and timepoint; missing: ",
+         paste(miss, collapse = ", "), ".", call. = FALSE)
+  }
+  miss <- setdiff(c("msp_name", "species"), names(tax))
+  if (length(miss)) {
+    stop("The MSP taxonomy needs the columns msp_name and species; missing: ", paste(miss, collapse = ", "), ".",
+         call. = FALSE)
+  }
+  for (nm in c("sample_id", "subject_id", "timepoint")) {
+    bad <- is.na(meta[[nm]]) | !nzchar(trimws(meta[[nm]]))
+    if (any(bad)) stop("The sample metadata has an empty ", nm, " in data row(s) ", .m9_wf_some(which(bad)), ".",
+                       call. = FALSE)
+  }
+  if (anyDuplicated(meta$sample_id)) {
+    stop("The sample metadata lists these sample IDs more than once: ",
+         .m9_wf_some(meta$sample_id[duplicated(meta$sample_id)]), ".", call. = FALSE)
+  }
+  if (!file.exists(file.path(dir, "manifest.csv"))) stop("The strain ZIP has no manifest.csv.", call. = FALSE)
+  man <- utils::read.csv(file.path(dir, "manifest.csv"), colClasses = "character", check.names = FALSE)
+  if (all(c("file", "kind") %in% names(man))) {
+    files <- man$file[man$kind == "comparison" & file.exists(file.path(dir, man$file))]
+    unknown <- setdiff(.m9_wf_comparison_samples(dir, files), meta$sample_id)
+    if (length(unknown)) {
+      stop("The comparison tables name samples that are not in the sample metadata: ", .m9_wf_some(unknown),
+           ".", call. = FALSE)
+    }
+  }
+  b <- M9ReadStrainTables(dir, meta, tax)
+  ids <- b$manifest$msp_name[b$manifest$kind == "comparison"]
+  n <- nrow(b$metadata)
+  if (length(ids) > .m9_wf_limits$species || n > .m9_wf_limits$samples ||
+      length(ids) * n^2 > .m9_wf_limits$comparisons) {
+    stop("Strain Tracking supports up to 500 species tables, 60 samples and 500,000 potential comparisons.",
+         call. = FALSE)
+  }
+  labels <- stats::setNames(as.character(b$taxonomy$species[match(ids, b$taxonomy$msp_name)]), ids)
+  labels[!is.na(labels) & !nzchar(trimws(labels))] <- NA
+  .m9_wf_put(list(bundle = b, ids = ids, labels = labels, dir = dir,
+                  names = c(metadata = metadata.name, taxonomy = taxonomy.name),
+                  raw = list(metadata = meta, taxonomy = tax),
+                  visits = unique(b$metadata$timepoint)))
+  "OK"
+}
+
+#' Counts of the Data Integrity Check
+#' @return Named character vector: samples, subjects, visits, species, named, comparisons, distance, tree,
+#' detection ("yes"/"no"), detection_profiled, detection_none (samples with no profile).
+M9GetIntegrity <- function() {
+  set <- .m9_wf_get(); b <- set$bundle; md <- b$metadata
+  det <- b$detection
+  x <- c(samples = nrow(md), subjects = length(unique(md$subject_id)), visits = length(unique(md$timepoint)),
+         species = length(set$ids), named = sum(!is.na(set$labels)), comparisons = nrow(b$pairs),
+         distance = length(b$matrices), tree = length(b$trees),
+         detection_profiled = if (is.null(det)) 0L else length(unique(det$sample_id[det$profile_status == "profiled"])),
+         detection_none = if (is.null(det)) 0L else length(unique(det$sample_id[det$profile_status == "no_profile"])))
+  c(vapply(x, as.character, ""), detection = if (is.null(det)) "no" else "yes")
+}
+
+#' Samples and subjects at each visit, in the order of the sample metadata
+#' @return Data frame (character columns): visit, samples, subjects, repeated (extra samples of a subject at
+#' the visit).
+M9GetVisitTable <- function() {
+  md <- .m9_wf_get()$bundle$metadata
+  v <- unique(md$timepoint)
+  data.frame(visit = v,
+             samples = as.character(vapply(v, function(x) sum(md$timepoint == x), 1L)),
+             subjects = as.character(vapply(v, function(x) length(unique(md$subject_id[md$timepoint == x])), 1L)),
+             repeated = as.character(vapply(v, function(x) sum(duplicated(md$subject_id[md$timepoint == x])), 1L)),
+             stringsAsFactors = FALSE)
+}
+
+#' Per-species input summary
+#' @return Data frame (character columns): msp_name, species, comparisons, distance, tree, profiled.
+M9GetSpeciesTable <- function() {
+  set <- .m9_wf_get(); b <- set$bundle
+  n <- table(factor(b$pairs$msp_name, levels = set$ids))
+  det <- b$detection
+  prof <- if (is.null(det)) rep(NA_integer_, length(set$ids)) else
+    as.integer(table(factor(det$msp_name[det$profile_status == "profiled"], levels = set$ids)))
+  data.frame(msp_name = set$ids, species = ifelse(is.na(set$labels), "", unname(set$labels)),
+             comparisons = as.character(as.integer(n)),
+             distance = ifelse(set$ids %in% names(b$matrices), "yes", "no"),
+             tree = ifelse(set$ids %in% names(b$trees), "yes", "no"),
+             profiled = ifelse(is.na(prof), "", as.character(prof)), stringsAsFactors = FALSE)
+}
+
+#' Notes about the upload that do not stop the analysis
+#' @return Character vector (possibly empty).
+M9GetIntegrityNotes <- function() {
+  set <- .m9_wf_get(); b <- set$bundle; md <- b$metadata
+  notes <- character()
+  if (any(is.na(set$labels))) {
+    notes <- c(notes, paste0(sum(is.na(set$labels)), " species table(s) have no name in the MSP taxonomy: ",
+                             .m9_wf_some(set$ids[is.na(set$labels)]), "."))
+  }
+  empty <- setdiff(set$ids, b$pairs$msp_name)
+  if (length(empty)) notes <- c(notes, paste0(length(empty), " species table(s) have no comparisons."))
+  if (!length(b$matrices)) notes <- c(notes, "No raw-distance tables: the population structure analysis is not available.")
+  if (!length(b$trees)) notes <- c(notes, "No strain trees: the strain tree view is not available.")
+  if (is.null(b$detection)) notes <- c(notes, "No sample_detection.txt in the strain ZIP.")
+  if (anyDuplicated(md[c("subject_id", "timepoint")])) {
+    notes <- c(notes, "Some subjects have more than one sample at a visit: strain persistence needs one sample per subject and visit.")
+  }
+  if (!any(table(md$subject_id) > 1L)) {
+    notes <- c(notes, "No subject has more than one sample: within-subject comparisons are not possible.")
+  }
+  if (any(c("pair_id", "role") %in% names(md)) && M9HasRoles() == "no") {
+    notes <- c(notes, "Strain transmission needs a pair_id and a role column (donor / recipient) with at least one donor and one recipient in a pair.")
+  }
+  notes
+}
+
+#' A short preview of an uploaded table
+#' @param what One of metadata, taxonomy, comparison, detection, manifest.
+#' @return Character vector: tab-separated lines (header first), at most 6 rows and 6 columns.
+M9GetPreview <- function(what) {
+  set <- .m9_wf_get(); b <- set$bundle
+  x <- switch(what,
+              metadata = set$raw$metadata, taxonomy = set$raw$taxonomy, manifest = b$manifest,
+              detection = b$detection,
+              comparison = {
+                f <- b$manifest$file[b$manifest$kind == "comparison"]
+                f <- f[f %in% paste0(unique(b$pairs$msp_name), "_comparison.tsv")][1L]
+                if (is.na(f)) NULL else .m9_strain_read(file.path(set$dir, f))
+              },
+              stop("Unknown preview.", call. = FALSE))
+  if (is.null(x)) return(character())
+  top <- utils::head(x[, seq_len(min(ncol(x), 6L)), drop = FALSE], 6L)
+  cell <- function(v) {
+    v <- ifelse(is.na(v), "NA", as.character(v))
+    ifelse(nchar(v) > 24L, paste0(substr(v, 1L, 23L), "~"), v)
+  }
+  c(paste(cell(names(top)), collapse = "\t"),
+    vapply(seq_len(nrow(top)), function(i) paste(cell(unlist(top[i, ], use.names = FALSE)), collapse = "\t"), ""))
+}
+
+#' Visits in their default order (order of first appearance in the sample metadata)
+M9GetVisits <- function() .m9_wf_get()$visits
+
+#' Default visits of the strain settings
+#' @param visit.order Visits in order (default: order of appearance).
+#' @return Character vector c(from, to, between): the first two visits in order that share the most subjects
+#' (one sample per subject at each), and the first of them as the between-subject visit.
+M9GetDefaultVisits <- function(visit.order = NULL) {
+  md <- .m9_wf_get()$bundle$metadata
+  v <- if (is.null(visit.order)) unique(md$timepoint) else as.character(visit.order)
+  best <- c(v[1L], v[min(2L, length(v))]); n <- -1L
+  for (i in seq_along(v)) for (j in seq_along(v)) {
+    if (j <= i) next
+    a <- md$subject_id[md$timepoint == v[i]]; b <- md$subject_id[md$timepoint == v[j]]
+    if (anyDuplicated(a) || anyDuplicated(b)) next
+    k <- length(intersect(a, b))
+    if (k > n) { n <- k; best <- c(v[i], v[j]) }
+  }
+  c(from = best[1L], to = best[2L], between = best[1L])
+}
+
+#' Metadata columns that can colour samples (everything except sample_id)
+M9GetColorColumns <- function() setdiff(names(.m9_wf_get()$bundle$metadata), "sample_id")
+
+# The donor / recipient pairs of the metadata: a pair_id names a group; every donor sample of the group is
+# compared with every recipient sample of the group. Returns the roles table M9ComputeStrainTransmission
+# takes (one pair_id per donor-recipient sample pair) plus the group, or NULL when there is no pair.
+.m9_wf_roles <- function(md, from.role = "donor", to.role = "recipient") {
+  if (!all(c("pair_id", "role") %in% names(md))) return(NULL)
+  g <- trimws(as.character(md$pair_id)); role <- tolower(trimws(as.character(md$role)))
+  keep <- !is.na(g) & nzchar(g) & role %in% c(from.role, to.role)
+  rows <- list()
+  for (grp in unique(g[keep])) {
+    a <- md$sample_id[keep & g == grp & role == from.role]
+    b <- md$sample_id[keep & g == grp & role == to.role]
+    for (i in a) for (j in b) {
+      id <- paste0(grp, ": ", i, " / ", j)
+      rows[[length(rows) + 1L]] <- data.frame(pair_id = c(id, id), sample_id = c(i, j), role = c(from.role, to.role),
+                                              group = grp, stringsAsFactors = FALSE)
+    }
+  }
+  if (!length(rows)) return(NULL)
+  do.call(rbind, rows)
+}
+
+#' Whether the sample metadata describes donor / recipient pairs
+#' @return "yes" when the metadata has pair_id and role with at least one donor and one recipient sharing a
+#' pair_id; otherwise "no".
+M9HasRoles <- function() {
+  if (is.null(.m9_wf_roles(.m9_wf_get()$bundle$metadata))) "no" else "yes"
+}
+
+#' Strain settings: classify every comparison and fix the visits of the analyses (the Submit of step 3)
+#' @param distance.cutoff Largest distance counted as the same strain.
+#' @param min.overlap Minimum strict overlap (percent).
+#' @param visit.order All visits of the metadata, in order.
+#' @param from,to Within-subject visits (from before to).
+#' @param between.visit Visit at which unrelated subjects are compared.
+#' @return Named numeric vector: comparisons, assessed, same, different, not_assessed, within (subjects with
+#' samples at both visits), between (pairs of samples of different subjects at the between-subject visit).
+M9SetStrainSettings <- function(distance.cutoff = 1e-4, min.overlap = 50, visit.order, from, to, between.visit) {
+  set <- .m9_wf_get(); md <- set$bundle$metadata
+  if (!is.numeric(distance.cutoff) || length(distance.cutoff) != 1L || !is.finite(distance.cutoff) ||
+      distance.cutoff < 0) stop("The distance cutoff must be a number of 0 or more.", call. = FALSE)
+  if (!is.numeric(min.overlap) || length(min.overlap) != 1L || !is.finite(min.overlap) ||
+      min.overlap < 0 || min.overlap > 100) stop("The minimum overlap must be between 0 and 100 (%).", call. = FALSE)
+  visit.order <- as.character(visit.order)
+  if (anyDuplicated(visit.order) || !setequal(visit.order, unique(md$timepoint))) {
+    stop("The visit order must list each visit of the sample metadata once: ",
+         .m9_wf_some(unique(md$timepoint), 20L), ".", call. = FALSE)
+  }
+  for (v in list(from, to, between.visit)) {
+    if (length(v) != 1L || is.na(v) || !v %in% visit.order) stop("Unknown visit: ", paste(v, collapse = ", "), ".", call. = FALSE)
+  }
+  if (identical(from, to)) stop("Choose two different visits for the within-subject comparison.", call. = FALSE)
+  if (match(from, visit.order) > match(to, visit.order)) {
+    stop("The first within-subject visit must come before the second in the visit order.", call. = FALSE)
+  }
+  for (v in unique(c(from, to, between.visit))) {
+    s <- md$subject_id[md$timepoint == v]
+    if (anyDuplicated(s)) {
+      stop("Visit ", v, " has more than one sample for subject(s) ", .m9_wf_some(s[duplicated(s)]),
+           "; choose visits with one sample per subject.", call. = FALSE)
+    }
+  }
+  within <- length(intersect(md$subject_id[md$timepoint == from], md$subject_id[md$timepoint == to]))
+  if (!within) stop("No subject has samples at both ", from, " and ", to, ".", call. = FALSE)
+  nb <- sum(md$timepoint == between.visit)
+  if (nb < 2L) stop("Visit ", between.visit, " has fewer than two samples to compare between subjects.", call. = FALSE)
+  p <- M9ClassifyStrainPairs(set$bundle$pairs, distance.cutoff, min.overlap)
+  p$species <- unname(set$labels[p$msp_name])
+  set$classified <- p
+  set$settings <- list(cutoff = distance.cutoff, overlap = min.overlap, order = visit.order, from = from, to = to,
+                       between = between.visit)
+  set$sharing <- set$persistence <- set$transmission <- set$permanova <- NULL
+  .m9_wf_put(set)
+  first <- c("msp_name", "species", "sample1", "sample2")
+  .m9_wf_write(p[, c(first, setdiff(names(p), first))], "strain_pair_classifications.csv")
+  c(comparisons = nrow(p), assessed = sum(p$assessed), same = sum(p$status == "same_strain"),
+    different = sum(p$status == "different_strain"), not_assessed = sum(p$status == "not_assessed"),
+    within = within, between = nb * (nb - 1) / 2)
+}
+
+#' The current settings, for the pages
+#' @return Named character vector: cutoff, overlap, from, to, between, order (visits joined by " > ").
+M9GetStrainSettings <- function() {
+  s <- .m9_wf_need(.m9_wf_get(), "settings")
+  c(cutoff = format(s$cutoff), overlap = format(s$overlap), from = s$from, to = s$to, between = s$between,
+    order = paste(s$order, collapse = " > "))
+}
+
+#' Which analyses can run on this upload
+#' @return Named character vector (sharing, persistence, transmission, structure, network, tree): an empty
+#' string when the analysis is available, else the reason.
+M9GetAvailability <- function() {
+  set <- .m9_wf_get(); md <- set$bundle$metadata
+  c(sharing = "",
+    persistence = if (anyDuplicated(md[c("subject_id", "timepoint")]))
+      "Needs one sample per subject and visit." else if (length(set$visits) < 2L) "Needs two or more visits." else "",
+    transmission = if (M9HasRoles() == "yes") "" else "Needs pair_id and role (donor / recipient) columns in the sample metadata.",
+    structure = if (length(set$bundle$matrices)) "" else "Needs raw-distance tables (msp_*_raw_distances.tsv).",
+    network = "",
+    tree = if (length(set$bundle$trees)) "" else "Needs strain trees (msp_*.tree).")
+}
+
+.m9_wf_test_text <- c(tested = "Fisher's exact test",
+                      no_assessed_pairs_in_one_or_both_groups = "Not tested: no assessed pairs in a group",
+                      subjects_reused_across_pairs = "Not tested: a subject recurs across pairs (not independent)",
+                      fisher_not_requested = "Not tested")
+
+#' Strain sharing within versus between subjects
+#' @return Named numeric vector: species (all), with_within (species with assessed within-subject pairs),
+#' with_both (species with assessed pairs in both groups), tested (species with a Fisher p-value).
+M9ComputeSharing <- function() {
+  set <- .m9_wf_get(); p <- .m9_wf_need(set, "classified"); s <- set$settings
+  res <- M9ComputeStrainSharing(p, set$bundle$metadata, s$from, s$to, s$between, fisher = TRUE, msp.ids = set$ids)
+  res$summary$species <- unname(set$labels[res$summary$msp_name])
+  res$pairs$species <- unname(set$labels[res$pairs$msp_name])
+  set$sharing <- res
+  .m9_wf_put(set)
+  .m9_wf_write(res$summary, "strain_sharing_summary.csv")
+  .m9_wf_write(res$pairs, "strain_sharing_pairs.csv")
+  x <- res$summary
+  c(species = nrow(x), with_within = sum(x$related_assessed > 0),
+    with_both = sum(x$related_assessed > 0 & x$unrelated_assessed > 0), tested = sum(!is.na(x$p_value)))
+}
+
+.m9_wf_sharing_rows <- function(x) {
+  x <- x[x$related_assessed + x$unrelated_assessed > 0, , drop = FALSE]
+  x[order(-x$related_assessed, -x$related_matched, x$msp_name), , drop = FALSE]
+}
+
+#' Sharing table for the page: species with at least one assessed pair, most assessed within-subject pairs first
+#' @return Data frame of character columns.
+M9GetSharingTable <- function() {
+  x <- .m9_wf_sharing_rows(.m9_wf_need(.m9_wf_get(), "sharing")$summary)
+  data.frame(msp_name = x$msp_name, species = ifelse(is.na(x$species), "", x$species),
+             within = paste0(x$related_matched, " / ", x$related_assessed),
+             within_fraction = .m9_wf_fmt(x$related_fraction),
+             between = paste0(x$unrelated_matched, " / ", x$unrelated_assessed),
+             between_fraction = .m9_wf_fmt(x$unrelated_fraction),
+             p_value = .m9_wf_p(x$p_value), fdr = .m9_wf_p(x$fdr),
+             test = unname(.m9_wf_test_text[x$test_status]), stringsAsFactors = FALSE)
+}
+
+#' Plot: fraction of assessed pairs with the same strain, within versus between subjects, per species
+#' @param top Most species shown (those with the most assessed within-subject pairs).
+M9PlotSharing <- function(imgName, format = "png", dpi = 72, top = 30L) {
+  set <- .m9_wf_get(); x <- .m9_wf_need(set, "sharing")$summary; s <- set$settings
+  x <- utils::head(.m9_wf_sharing_rows(x), top)
+  lab <- .m9_wf_label(set, x$msp_name)
+  within <- paste0("Within subject (", s$from, " vs ", s$to, ")")
+  between <- paste0("Between subjects (", s$between, ")")
+  d <- rbind(data.frame(species = lab, group = within, fraction = x$related_fraction, n = x$related_assessed),
+             data.frame(species = lab, group = between, fraction = x$unrelated_fraction, n = x$unrelated_assessed))
+  d <- d[!is.na(d$fraction), , drop = FALSE]
+  d$species <- factor(d$species, levels = rev(lab))
+  d$group <- factor(d$group, levels = c(within, between))
+  .m9_wf_device(imgName, format, dpi, 9, max(4, 1.8 + 0.28 * length(lab)))
+  on.exit(grDevices::dev.off(), add = TRUE)
+  if (!nrow(d)) return(.m9_wf_empty_plot("No assessed pairs."))
+  plt <- ggplot2::ggplot(d, ggplot2::aes(x = fraction, y = species, colour = group)) +
+    ggplot2::geom_line(ggplot2::aes(group = species), colour = "grey75") +
+    ggplot2::geom_point(ggplot2::aes(size = n), alpha = 0.85) +
+    ggplot2::scale_x_continuous(limits = c(0, 1)) +
+    ggplot2::scale_colour_manual(values = stats::setNames(c("#00BFC4", "#F8766D"), c(within, between)), drop = FALSE) +
+    ggplot2::scale_size_area(max_size = 6) +
+    ggplot2::labs(x = "Fraction of assessed pairs with the same strain", y = NULL, colour = NULL, size = "Assessed pairs") +
+    ggplot2::theme_bw(base_size = 12) + ggplot2::theme(legend.position = "bottom", legend.box = "vertical")
+  print(plt)
+  "OK"
+}
+
+#' Strain persistence between consecutive visits of the visit order
+#' @return Named numeric vector: transitions, assessed (subject-species-transition comparisons assessed),
+#' persisted (of those, same strain).
+M9ComputePersistence <- function() {
+  set <- .m9_wf_get(); p <- .m9_wf_need(set, "classified"); s <- set$settings
+  why <- M9GetAvailability()[["persistence"]]
+  if (nzchar(why)) stop("Strain persistence: ", why, call. = FALSE)
+  x <- M9ComputeStrainPersistence(p, set$bundle$metadata, s$order, matches.only = FALSE, msp.ids = set$ids)
+  x$species <- unname(set$labels[x$msp_name])
+  x$transition <- paste(x$from, "to", x$to)
+  set$persistence <- x
+  .m9_wf_put(set)
+  .m9_wf_write(x, "strain_persistence.csv")
+  c(transitions = length(unique(x$transition)), assessed = sum(x$status != "not_assessed"),
+    persisted = sum(x$status == "same_strain"))
+}
+
+.m9_wf_persistence_summary <- function(set) {
+  x <- .m9_wf_need(set, "persistence")
+  if (!nrow(x)) return(data.frame(msp_name = character(), transition = character(), subjects = integer(),
+                                  same = integer(), different = integer(), not_assessed = integer(),
+                                  assessed = integer(), fraction = numeric()))
+  key <- unique(x[c("msp_name", "transition")])
+  out <- do.call(rbind, lapply(seq_len(nrow(key)), function(i) {
+    y <- x[x$msp_name == key$msp_name[i] & x$transition == key$transition[i], , drop = FALSE]
+    data.frame(msp_name = key$msp_name[i], transition = key$transition[i], subjects = nrow(y),
+               same = sum(y$status == "same_strain"), different = sum(y$status == "different_strain"),
+               not_assessed = sum(y$status == "not_assessed"))
+  }))
+  out$assessed <- out$same + out$different
+  out$fraction <- ifelse(out$assessed > 0, out$same / out$assessed, NA_real_)
+  step <- match(out$transition, unique(x$transition))
+  out[order(step, -out$assessed, -out$same, out$msp_name), , drop = FALSE]
+}
+
+#' Persistence table for the page: species and visit transitions with at least one assessed subject
+M9GetPersistenceTable <- function() {
+  set <- .m9_wf_get(); x <- .m9_wf_persistence_summary(set)
+  x <- x[x$assessed > 0, , drop = FALSE]
+  sp <- unname(set$labels[x$msp_name])
+  data.frame(msp_name = x$msp_name, species = ifelse(is.na(sp), "", sp),
+             transition = x$transition, kept = paste0(x$same, " / ", x$assessed), fraction = .m9_wf_fmt(x$fraction),
+             different = as.character(x$different), not_assessed = as.character(x$not_assessed),
+             stringsAsFactors = FALSE)
+}
+
+#' Plot: per species, the fraction of assessed subjects that keep their strain between consecutive visits
+M9PlotPersistence <- function(imgName, format = "png", dpi = 72, top = 30L) {
+  set <- .m9_wf_get(); x <- .m9_wf_persistence_summary(set)
+  x <- x[x$assessed > 0, , drop = FALSE]
+  keep <- character()
+  if (nrow(x)) {
+    rank <- stats::aggregate(assessed ~ msp_name, x, sum)
+    keep <- utils::head(rank$msp_name[order(-rank$assessed, rank$msp_name)], top)
+  }
+  x <- x[x$msp_name %in% keep, , drop = FALSE]
+  x$species <- factor(.m9_wf_label(set, x$msp_name), levels = rev(.m9_wf_label(set, keep)))
+  x$transition <- factor(x$transition, levels = unique(x$transition))
+  w <- min(16, 4 + 3.2 * max(1L, nlevels(x$transition)))
+  .m9_wf_device(imgName, format, dpi, w, max(4, 1.8 + 0.28 * length(keep)))
+  on.exit(grDevices::dev.off(), add = TRUE)
+  if (!nrow(x)) return(.m9_wf_empty_plot("No subject was assessed at consecutive visits."))
+  plt <- ggplot2::ggplot(x, ggplot2::aes(x = fraction, y = species)) +
+    ggplot2::geom_segment(ggplot2::aes(x = 0, xend = fraction, yend = species), colour = "grey70") +
+    ggplot2::geom_point(ggplot2::aes(size = assessed), colour = "#4C78A8", alpha = 0.85) +
+    ggplot2::facet_wrap(~transition, nrow = 1L) +
+    ggplot2::scale_x_continuous(limits = c(0, 1)) + ggplot2::scale_size_area(max_size = 6) +
+    ggplot2::labs(x = "Fraction of assessed subjects keeping the same strain", y = NULL, size = "Assessed subjects") +
+    ggplot2::theme_bw(base_size = 12) + ggplot2::theme(legend.position = "bottom")
+  print(plt)
+  "OK"
+}
+
+#' Strain sharing between donors and recipients (pair_id and role columns of the metadata)
+#' @return Named numeric vector: pairs, species (with at least one assessed pair), shared (pair-species with the
+#' same strain), assessed (pair-species assessed).
+M9ComputeTransmission <- function() {
+  set <- .m9_wf_get(); p <- .m9_wf_need(set, "classified")
+  md <- set$bundle$metadata
+  roles <- .m9_wf_roles(md)
+  if (is.null(roles)) {
+    stop("Strain transmission needs pair_id and role (donor / recipient) columns in the sample metadata.", call. = FALSE)
+  }
+  res <- M9ComputeStrainTransmission(p, md, roles[c("pair_id", "sample_id", "role")])
+  x <- res$pairs
+  x$group <- roles$group[match(x$pair_id, roles$pair_id)]
+  x$recipient_subject <- md$subject_id[match(x$sample2, md$sample_id)]
+  x$recipient_visit <- md$timepoint[match(x$sample2, md$sample_id)]
+  x$species <- unname(set$labels[x$msp_name])
+  set$transmission <- x
+  .m9_wf_put(set)
+  .m9_wf_write(x, "strain_transmission.csv")
+  a <- x[x$status != "not_assessed", , drop = FALSE]
+  c(pairs = length(unique(x$pair_id)), species = length(unique(a$msp_name)), shared = sum(a$status == "same_strain"),
+    assessed = nrow(a))
+}
+
+#' Transmission table for the page: one row per donor-recipient pair and species with an assessed comparison
+M9GetTransmissionTable <- function() {
+  set <- .m9_wf_get(); x <- .m9_wf_need(set, "transmission")
+  x <- x[x$status != "not_assessed", , drop = FALSE]
+  x <- x[order(x$status != "same_strain", x$group, x$recipient_subject, x$recipient_visit, x$msp_name), , drop = FALSE]
+  data.frame(group = x$group, donor = x$sample1, recipient = x$sample2, recipient_subject = x$recipient_subject,
+             recipient_visit = x$recipient_visit, msp_name = x$msp_name,
+             species = ifelse(is.na(x$species), "", x$species),
+             status = ifelse(x$status == "same_strain", "Same strain", "Different strain"),
+             distance = .m9_wf_fmt(x$distance), overlap = .m9_wf_fmt(x$overlap_noIUPAC_info_pc),
+             stringsAsFactors = FALSE)
+}
+
+#' Plot: donor-recipient pairs by species, coloured by the strain status
+M9PlotTransmission <- function(imgName, format = "png", dpi = 72, top = 40L) {
+  set <- .m9_wf_get(); x <- .m9_wf_need(set, "transmission")
+  a <- x[x$status != "not_assessed", , drop = FALSE]
+  sp <- character()
+  if (nrow(a)) {
+    m <- table(a$msp_name)
+    n <- table(factor(a$msp_name[a$status == "same_strain"], levels = names(m)))
+    sp <- utils::head(names(m)[order(-as.integer(n), -as.integer(m), names(m))], top)
+  }
+  y <- x[x$msp_name %in% sp, , drop = FALSE]
+  y$species <- factor(.m9_wf_label(set, y$msp_name), levels = rev(.m9_wf_label(set, sp)))
+  y$pair <- paste0(y$recipient_subject, " ", y$recipient_visit, "\n(donor ", y$group, ")")
+  y$status <- factor(c(same_strain = "Same strain", different_strain = "Different strain",
+                       not_assessed = "Not assessed")[y$status], levels = c("Same strain", "Different strain", "Not assessed"))
+  .m9_wf_device(imgName, format, dpi, min(16, 4.5 + 0.9 * length(unique(y$pair))), max(4, 1.8 + 0.28 * length(sp)))
+  on.exit(grDevices::dev.off(), add = TRUE)
+  if (!nrow(y)) return(.m9_wf_empty_plot("No donor-recipient pair was assessed."))
+  plt <- ggplot2::ggplot(y, ggplot2::aes(x = pair, y = species, fill = status)) +
+    ggplot2::geom_tile(colour = "white") +
+    ggplot2::scale_fill_manual(values = c("Same strain" = "#D55E00", "Different strain" = "#56B4E9",
+                                          "Not assessed" = "grey88"), drop = FALSE) +
+    ggplot2::labs(x = "Recipient sample", y = NULL, fill = NULL) +
+    ggplot2::theme_minimal(base_size = 12) +
+    ggplot2::theme(legend.position = "bottom", panel.grid = ggplot2::element_blank())
+  print(plt)
+  "OK"
+}
+
+#' Population structure: does genetic distance separate the two within-subject visits? (PERMANOVA per species,
+#' permutations within subjects when subjects repeat)
+#' @param permutations Permutations per test.
+#' @return Named numeric vector: species (with a raw-distance table), tested (with a PERMANOVA p-value),
+#' significant (FDR < 0.05).
+M9ComputeStructure <- function(permutations = 999L) {
+  set <- .m9_wf_get(); .m9_wf_need(set, "classified"); s <- set$settings
+  if (!length(set$bundle$matrices)) stop("The strain ZIP has no raw-distance tables.", call. = FALSE)
+  if (!is.numeric(permutations) || length(permutations) != 1L || !permutations %in% c(99, 199, 499, 999, 1999, 4999, 9999)) {
+    stop("Choose 99, 199, 499, 999, 1999, 4999 or 9999 permutations.", call. = FALSE)
+  }
+  md <- set$bundle$metadata
+  sub <- md[md$timepoint %in% c(s$from, s$to), , drop = FALSE]
+  set.seed(13134L)
+  rows <- lapply(names(set$bundle$matrices), function(m) {
+    mat <- set$bundle$matrices[[m]]
+    ids <- intersect(rownames(mat), sub$sample_id)
+    meta <- sub[sub$sample_id %in% ids, , drop = FALSE]
+    paired <- any(table(meta$subject_id) > 1L)
+    fit <- if (length(ids) < 3L) list(status = "too_few_samples", n_samples = length(ids),
+                                      n_subjects = length(unique(meta$subject_id)), results = NULL) else
+      M9PerformStrainPermanova(mat[ids, ids, drop = FALSE], meta, "timepoint", paired = paired,
+                               permutations = permutations)
+    r <- fit$results
+    g <- if (!is.null(r)) r[r$term == "group", , drop = FALSE] else r
+    got <- !is.null(g) && nrow(g) > 0L
+    data.frame(msp_name = m, species = unname(set$labels[m]), design = if (paired) "paired" else "unpaired",
+               n_samples = fit$n_samples, n_subjects = fit$n_subjects, status = fit$status,
+               F = if (got) g$F[1L] else NA_real_, R2 = if (got) g$R2[1L] else NA_real_,
+               p_value = if (got) g[["Pr(>F)"]][1L] else NA_real_, stringsAsFactors = FALSE)
+  })
+  x <- do.call(rbind, rows)
+  x$fdr <- stats::p.adjust(x$p_value, method = "BH", n = sum(!is.na(x$p_value)))
+  x$from <- s$from; x$to <- s$to; x$permutations <- permutations
+  set$permanova <- x
+  .m9_wf_put(set)
+  .m9_wf_write(x, "strain_permanova.csv")
+  c(species = nrow(x), tested = sum(!is.na(x$p_value)), significant = sum(x$fdr < 0.05, na.rm = TRUE))
+}
+
+.m9_wf_permanova_text <- c(ok = "Tested", requires_two_groups = "Not tested: samples from one visit only",
+  multiple_samples_per_subject_group = "Not tested: several samples per subject and visit",
+  repeated_subjects_require_paired_design = "Not tested: repeated subjects",
+  too_few_exchangeable_assignments = "Not tested: too few samples for a permutation test",
+  incomplete_distances = "Not tested: missing distances", no_distance_variation = "Not tested: all distances are 0",
+  permanova_not_estimable = "Not tested: not estimable", too_few_samples = "Not tested: fewer than 3 samples")
+
+#' Population structure table for the page: tested species first, by p-value
+M9GetStructureTable <- function() {
+  x <- .m9_wf_need(.m9_wf_get(), "permanova")
+  x <- x[order(is.na(x$p_value), x$p_value, -x$n_samples, x$msp_name), , drop = FALSE]
+  data.frame(msp_name = x$msp_name, species = ifelse(is.na(x$species), "", x$species), design = x$design,
+             samples = as.character(x$n_samples), subjects = as.character(x$n_subjects),
+             F = .m9_wf_fmt(x$F), R2 = .m9_wf_fmt(x$R2), p_value = .m9_wf_p(x$p_value), fdr = .m9_wf_p(x$fdr),
+             status = unname(.m9_wf_or(.m9_wf_permanova_text[x$status], x$status)), stringsAsFactors = FALSE)
+}
+
+#' Species the per-species views can show
+#' @param kind "comparison" (species with at least one comparison; those with most same-strain comparisons
+#' first once classified), "distance" or "tree".
+#' @return Data frame (character): msp_name, label.
+M9GetSpeciesChoices <- function(kind = "comparison") {
+  set <- .m9_wf_get(); b <- set$bundle
+  ids <- switch(kind, comparison = set$ids[set$ids %in% b$pairs$msp_name],
+                distance = set$ids[set$ids %in% names(b$matrices)], tree = set$ids[set$ids %in% names(b$trees)],
+                stop("Unknown species list.", call. = FALSE))
+  if (!is.null(set$classified) && length(ids)) {
+    same <- table(factor(set$classified$msp_name[set$classified$status == "same_strain"], levels = ids))
+    ids <- ids[order(-as.integer(same), match(ids, set$ids))]
+  }
+  data.frame(msp_name = ids, label = .m9_wf_label(set, ids), stringsAsFactors = FALSE)
+}
+
+.m9_wf_check_species <- function(msp, pool) {
+  if (length(msp) != 1L || is.na(msp) || !msp %in% pool) stop("Choose a species from the list.", call. = FALSE)
+}
+
+.m9_wf_check_color <- function(color.by) {
+  if (length(color.by) != 1L || !color.by %in% M9GetColorColumns()) {
+    stop("Choose a metadata column to colour by.", call. = FALSE)
+  }
+}
+
+.m9_wf_legend <- function(pal, title, outside = FALSE) {
+  if (!length(pal)) return(invisible())
+  graphics::legend("topleft", legend = names(pal), pt.bg = unname(pal), col = "grey30", pch = 21, pt.cex = 1.4,
+                   title = title, title.adj = 0, bty = "n", cex = 0.85, xpd = NA,
+                   inset = if (outside) c(1.01, 0) else c(0, 0))
+}
+
+#' PCoA of one species' raw (pre-tree) genetic distances, samples coloured by a metadata column
+M9PlotStrainPCoA <- function(msp, color.by = "timepoint", imgName, format = "png", dpi = 72) {
+  set <- .m9_wf_get(); .m9_wf_check_species(msp, names(set$bundle$matrices)); .m9_wf_check_color(color.by)
+  mat <- set$bundle$matrices[[msp]]; md <- set$bundle$metadata
+  ok <- rownames(mat)[rowSums(!is.finite(mat)) == 0L]
+  mat <- mat[ok, ok, drop = FALSE]
+  .m9_wf_device(imgName, format, dpi, 7.5, 6.5)
+  on.exit(grDevices::dev.off(), add = TRUE)
+  ord <- if (nrow(mat) > 2L && max(mat) > 0) tryCatch(ape::pcoa(stats::as.dist(mat)), error = function(e) NULL) else NULL
+  if (is.null(ord) || NCOL(ord$vectors) < 2L) {
+    return(.m9_wf_empty_plot("Too few samples with complete, non-zero distances for a PCoA."))
+  }
+  coord <- ord$vectors
+  eig <- ord$values$Eigenvalues
+  share <- 100 * eig[1:2] / sum(eig[eig > 0])
+  d <- data.frame(sample_id = ok, PCoA1 = coord[ok, 1L], PCoA2 = coord[ok, 2L],
+                  group = as.character(md[[color.by]][match(ok, md$sample_id)]))
+  plt <- ggplot2::ggplot(d, ggplot2::aes(x = PCoA1, y = PCoA2, colour = group)) +
+    ggplot2::geom_point(size = 4, alpha = 0.75) +
+    ggplot2::scale_colour_manual(values = .m9_wf_palette(d$group), na.value = "grey65") +
+    ggplot2::labs(x = sprintf("PCoA1 (%.1f%%)", share[1L]), y = sprintf("PCoA2 (%.1f%%)", share[2L]), colour = color.by,
+                  title = .m9_wf_label(set, msp), caption = "Raw (pre-tree) genetic distances; % of positive inertia") +
+    ggplot2::theme_bw(base_size = 12)
+  if (nrow(d) <= 20L) {
+    plt <- plt + ggplot2::geom_text(ggplot2::aes(label = sample_id), size = 2.6, vjust = -1.1,
+                                    colour = "grey35", show.legend = FALSE)
+  }
+  print(plt)
+  "OK"
+}
+
+#' Strain-sharing network of one species: samples are nodes, same-strain comparisons are edges
+M9PlotNetwork <- function(msp, color.by = "subject_id", imgName, format = "png", dpi = 72) {
+  set <- .m9_wf_get(); p <- .m9_wf_need(set, "classified")
+  .m9_wf_check_species(msp, set$ids); .m9_wf_check_color(color.by)
+  net <- M9PlotStrainNetwork(p, set$bundle$metadata, msp, color.by = color.by, draw = FALSE)
+  pal <- .m9_wf_palette(net$nodes$color_group)
+  .m9_wf_device(imgName, format, dpi, 8, 7)
+  on.exit(grDevices::dev.off(), add = TRUE)
+  graphics::par(mar = c(1, 1, 3, 9))
+  set.seed(13134L)
+  g <- net$graph
+  graphics::plot(g, layout = igraph::layout_with_fr(g), vertex.color = igraph::V(g)$color, vertex.size = 9,
+                 vertex.label.cex = 0.7, vertex.label.color = "grey15", vertex.label.dist = 1.3, vertex.frame.color = "grey40",
+                 edge.color = "#D55E00", edge.width = 2, main = .m9_wf_label(set, msp))
+  graphics::mtext(paste0(nrow(net$edges), " same-strain comparison(s) among ", nrow(net$nodes), " samples"),
+                  side = 3, line = 0.2, cex = 0.85, col = "grey30")
+  .m9_wf_legend(pal, color.by, outside = TRUE)
+  "OK"
+}
+
+#' Assessed comparisons of one species (same strain first), for the table under the network
+M9GetNetworkEdges <- function(msp) {
+  set <- .m9_wf_get(); p <- .m9_wf_need(set, "classified"); .m9_wf_check_species(msp, set$ids)
+  md <- set$bundle$metadata
+  y <- p[p$msp_name == msp & p$status != "not_assessed", , drop = FALSE]
+  y <- y[order(y$status != "same_strain", y$distance), , drop = FALSE]
+  s <- function(id) md$subject_id[match(id, md$sample_id)]
+  v <- function(id) md$timepoint[match(id, md$sample_id)]
+  data.frame(sample1 = y$sample1, sample2 = y$sample2,
+             subjects = ifelse(s(y$sample1) == s(y$sample2), paste0("same (", s(y$sample1), ")"),
+                               paste(s(y$sample1), s(y$sample2), sep = " / ")),
+             visits = paste(v(y$sample1), v(y$sample2), sep = " / "),
+             status = ifelse(y$status == "same_strain", "Same strain", "Different strain"),
+             distance = .m9_wf_fmt(y$distance), overlap = .m9_wf_fmt(y$overlap_noIUPAC_info_pc),
+             stringsAsFactors = FALSE)
+}
+
+#' The saved strain tree of one species, tips coloured by a metadata column
+M9PlotTree <- function(msp, color.by = "subject_id", imgName, format = "png", dpi = 72) {
+  set <- .m9_wf_get(); .m9_wf_check_species(msp, names(set$bundle$trees)); .m9_wf_check_color(color.by)
+  tr <- M9PlotStrainTree(set$bundle$trees, set$bundle$metadata, msp, color.by = color.by, draw = FALSE)
+  pal <- .m9_wf_palette(as.character(tr$tips[[color.by]]))
+  n <- length(tr$tree$tip.label)
+  .m9_wf_device(imgName, format, dpi, 8, max(5, 1.5 + 0.22 * n))
+  on.exit(grDevices::dev.off(), add = TRUE)
+  graphics::par(mar = c(3, 1, 3, 9))
+  ape::plot.phylo(tr$tree, tip.color = tr$tip_colors, cex = 0.8, label.offset = 0, no.margin = FALSE,
+                  main = .m9_wf_label(set, msp))
+  ape::add.scale.bar()
+  .m9_wf_legend(pal, color.by, outside = TRUE)
+  "OK"
+}

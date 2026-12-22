@@ -181,7 +181,8 @@ SanityCheckData <- function(mbSetObj, filetype, preFilter = "sample", rmConstant
       cs <- colSums(mbSetObj$dataSet$data.orig, na.rm = TRUE);
       rel <- all(abs(cs - 1) < 0.02) || all(abs(cs - 100) < 2);
       value_kind <- if(rel) 1 else 2;
-      current.msg <<- c(current.msg, paste0(
+      # Relative abundances, TPM or intensities are expected in the expression tables, whose own path handles them.
+      if(!isTRUE(mbSetObj$micOmics %in% c("metatranscriptome", "metaproteome"))) current.msg <<- c(current.msg, paste0(
         if(rel) "The values look like relative abundances (every sample sums to the same total), not raw counts. "
         else "The values are not whole numbers, so they are not raw counts. ",
         "If the table is normalized, upload it again with Normalized data ticked: filtering and normalization are then bypassed, ",
@@ -202,7 +203,7 @@ SanityCheckData <- function(mbSetObj, filetype, preFilter = "sample", rmConstant
   disc_no <- sum(mbSetObj$dataSet$meta_info$disc.inx);
   cont_no <- sum(mbSetObj$dataSet$meta_info$cont.inx);
   vari_dup_no <- disc_no + cont_no
-  smpl.sums <- apply(data.proc, 2, sum);
+  smpl.sums <- apply(data.proc, 2, sum, na.rm = TRUE);   # a metaproteome has missing values
   tot_size <- sum(smpl.sums);
   smin <- min(smpl.sums)
   smean <- mean(smpl.sums)
@@ -210,7 +211,11 @@ SanityCheckData <- function(mbSetObj, filetype, preFilter = "sample", rmConstant
   gd_feat <- nrow(data.proc);
 
   if(exists("current.proc")){
-    current.proc$mic$data.proc<<-data.proc
+    # the plots of the check need a complete table: a metaproteome is shown as log2 intensity with low values filled in
+    current.proc$mic$data.proc <<- if(identical(mbSetObj$micOmics, "metaproteome")){
+      lg <- .mmp_protein_log2(as.matrix(data.proc), .is.normalized.input(mbSetObj));
+      .mmp_impute_low(lg[rowSums(!is.na(lg)) > 0, , drop = FALSE])
+    } else data.proc
   }
  
   if(.on.public.web){
@@ -1783,11 +1788,12 @@ PlotPCAView <- function(imgName, format="png", dpi=default.dpi, init=0){
     } else {
       x.before <- x.after
     }
-    panels[[idx]] <- .make_pca_plot(x.before, "", "", paste0(ds$name, " (Before)"))
+    ds.label <- if(ds$name == "Microbiome" && exists(".mmp_mic_label")) .mmp_mic_label(.get.mbSetObj(NA)) else ds$name
+    panels[[idx]] <- .make_pca_plot(x.before, "", "", paste0(ds.label, " (Before)"))
     idx <- idx + 1
 
     # After normalization (right)
-    panels[[idx]] <- .make_pca_plot(x.after, "", "", paste0(ds$name, " (After)"))
+    panels[[idx]] <- .make_pca_plot(x.after, "", "", paste0(ds.label, " (After)"))
     idx <- idx + 1
   }
 
@@ -1883,6 +1889,9 @@ PlotDensityView <- function(imgName, format="png",  init=0, autoScale=T,dpi=defa
   merged.df$panel <- factor(merged.df$panel, levels=c(
     "Microbiome (Before)", "Microbiome (After)",
     "Metabolomics (Before)", "Metabolomics (After)"))
+  if(exists(".mmp_mic_label")){
+    levels(merged.df$panel) <- sub("^Microbiome", .mmp_mic_label(.get.mbSetObj(NA)), levels(merged.df$panel))
+  }
 
   # The plot data is what DrawDensityView reads: every value of the four panels (Before/After x Microbiome/Metabolomics).
   pd <- list(df = merged.df[, c("values", "ind", "panel")]);

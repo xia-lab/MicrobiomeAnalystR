@@ -1,0 +1,598 @@
+##################################################
+## R script for MicrobiomeAnalyst
+## Microbial Metabolomics: metatranscriptomics and metaproteomics
+##
+## Two uses of a community expression table keyed by KEGG Orthology (KO):
+##   1. with metabolomics: the table takes the place of the microbiome table in the paired workflow.
+##      A metatranscriptome follows the read-count path (MaAsLin2); a metaproteome is intensities with
+##      missing values and has its own filter, normalization and test here.
+##   2. with a metagenome KO table of the same samples: expression relative to gene abundance, per KO
+##      and sample, compared between two groups.
+##
+## The kind of data is stored in mbSetObj$micOmics (marker, metagenome, metatranscriptome, metaproteome).
+## micDataType stays "ko" for the three KO tables: it says how the features are named, not what was measured.
+## Uploaded values are never changed in mbSetObj$dataSet$data.orig.
+###################################################
+
+.mmp_omics_types <- c("marker", "metagenome", "metatranscriptome", "metaproteome");
+
+#' Record what the uploaded microbial table measures
+#' @param omics "marker", "metagenome", "metatranscriptome" or "metaproteome"
+MMPSetOmicsType <- function(mbSetObj = NA, omics){
+  if(!omics %in% .mmp_omics_types){
+    AddErrMsg(paste0("Unknown microbial data type: ", omics));
+    return(0);
+  }
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  mbSetObj$micOmics <- omics;
+  return(.set.mbSetObj(mbSetObj));
+}
+
+.mmp_is_proteome <- function(mbSetObj) identical(mbSetObj$micOmics, "metaproteome");
+.mmp_is_expression <- function(mbSetObj) isTRUE(mbSetObj$micOmics %in% c("metatranscriptome", "metaproteome"));
+
+# How the microbial layer is named in figures.
+.mmp_mic_label <- function(mbSetObj){
+  if(!is.list(mbSetObj)) return("Microbiome");
+  switch(if(is.null(mbSetObj$micOmics)) "marker" else mbSetObj$micOmics,
+         metatranscriptome = "Metatranscriptome", metaproteome = "Metaproteome", "Microbiome");
+}
+
+######################### reading #########################
+
+# KO table of a data frame as read (first column the KO ids): a numeric matrix with the values as uploaded.
+# Accepts "K00001", "ko:K00001" and "K00001: name". Rows that are not a community-level KO (UNMAPPED, UNGROUPED,
+# per-species "K00001|g__..." rows) are left out and counted.
+.mmp_ko_matrix <- function(dat, what){
+  if(inherits(dat, "try-error") || is.null(dim(dat)) || nrow(dat) == 0 || ncol(dat) < 2){
+    stop("The ", what, " table could not be read. The first column holds the KO ids and each other column a sample.", call. = FALSE);
+  }
+  raw.id <- trimws(as.character(dat[[1]]));
+  id <- sub("^ko:", "", raw.id, ignore.case = TRUE);
+  id <- sub("^(K[0-9]{5}):.*$", "\\1", id);
+  keep <- grepl("^K[0-9]{5}$", id);
+  if(!any(keep)){
+    stop("No KO ids (for example K00001) were found in the first column of the ", what, " table.", call. = FALSE);
+  }
+  smpl <- colnames(dat)[-1];
+  if(anyDuplicated(smpl)){
+    stop("Duplicate sample names in the ", what, " table: ", paste(unique(smpl[duplicated(smpl)]), collapse = ", "), call. = FALSE);
+  }
+  vals <- lapply(dat[-1], function(x){
+    if(is.character(x)){
+      x <- trimws(x);
+      x[x %in% c("", "NA", "NaN", "na")] <- NA;
+      num <- suppressWarnings(as.numeric(x));
+      if(any(is.na(num) & !is.na(x))) return(NULL);
+      return(num);
+    }
+    as.numeric(x);    # also integer64, which large intensities are read as
+  });
+  bad <- vapply(vals, is.null, logical(1));
+  if(any(bad)){
+    stop("The ", what, " table has values that are not numbers (sample ", smpl[which(bad)[1]], ").", call. = FALSE);
+  }
+  mat <- do.call(cbind, vals);
+  dimnames(mat) <- list(id, smpl);
+  mat <- mat[keep, , drop = FALSE];
+  if(anyDuplicated(rownames(mat))){
+    d <- unique(rownames(mat)[duplicated(rownames(mat))]);
+    stop("Each KO must have one row in the ", what, " table. Repeated: ", paste(utils::head(d, 5), collapse = ", "), call. = FALSE);
+  }
+  if(any(is.infinite(mat))) stop("The ", what, " table has infinite values.", call. = FALSE);
+  attr(mat, "dropped") <- sum(!keep);
+  mat;
+}
+
+.mmp_check_values <- function(mat, omics, normalized, what){
+  if(omics != "metaproteome" && anyNA(mat)){
+    stop("The ", what, " table has empty cells or NA. Enter 0 where a gene had no reads.", call. = FALSE);
+  }
+  if(!normalized && any(mat < 0, na.rm = TRUE)){
+    stop("The ", what, " table has negative values. ",
+         if(omics == "metagenome") "Gene abundance must be on its original scale (counts, RPK, TPM or CPM), not log-transformed."
+         else "If the table is already normalized and log2-transformed, tick that option.", call. = FALSE);
+  }
+  if(all(is.na(mat) | mat == 0)) stop("The ", what, " table has no values above zero.", call. = FALSE);
+  invisible(TRUE);
+}
+
+.mmp_flag <- function(x) isTRUE(x) || toupper(as.character(x)[1]) %in% c("TRUE", "T");
+
+#' Read a metatranscriptome or metaproteome KO table
+#' @param normalized TRUE when the values are already normalized and log2-transformed; otherwise read counts or
+#' abundances (metatranscriptome), or intensities or spectral counts (metaproteome).
+MMPReadExpression <- function(mbSetObj = NA, fileName, omics, normalized = FALSE){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  what <- omics;
+  normalized <- .mmp_flag(normalized);
+  mat <- tryCatch({
+    if(!omics %in% c("metatranscriptome", "metaproteome")) stop("Unknown expression data type: ", omics, call. = FALSE);
+    m <- .mmp_ko_matrix(.readDataTable(fileName), what);
+    .mmp_check_values(m, omics, normalized, what);
+    m;
+  }, error = function(e){ AddErrMsg(conditionMessage(e)); NULL; });
+  if(is.null(mat)) return(0);
+  dropped <- attr(mat, "dropped"); attr(mat, "dropped") <- NULL;
+  mbSetObj$micOmics <- omics;
+  mbSetObj$micDataType <- "ko";
+  mbSetObj$dataSet$name <- basename(fileName);
+  mbSetObj$dataSet$data.orig <- mat;
+  mbSetObj$dataSet$smpl_nm <- colnames(mat);
+  mbSetObj$dataSet$data.type <- "text";
+  mbSetObj$dataSet$gene.id <- "ko";
+  mbSetObj$dataSet$is.normalized <- if(normalized) "true" else "false";
+  mbSetObj$dataSet$n.dropped.expr <- dropped;
+  current.msg <<- paste0("A total of ", ncol(mat), " samples and ", nrow(mat), " KOs are present.");
+  mbSetObj$dataSet$read.msg <- current.msg;
+  mbSetObj$analSet$mmp.expr <- NULL;
+  return(.set.mbSetObj(mbSetObj));
+}
+
+#' Read the metagenome KO table an expression table is compared with
+MMPReadGeneTable <- function(mbSetObj = NA, fileName){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  mat <- tryCatch({
+    m <- .mmp_ko_matrix(.readDataTable(fileName), "metagenome");
+    .mmp_check_values(m, "metagenome", FALSE, "metagenome");
+    m;
+  }, error = function(e){ AddErrMsg(conditionMessage(e)); NULL; });
+  if(is.null(mat)) return(0);
+  mbSetObj$dataSet$n.dropped.gene <- attr(mat, "dropped"); attr(mat, "dropped") <- NULL;
+  mbSetObj$dataSet$mmp.gene <- mat;
+  mbSetObj$analSet$mmp.expr <- NULL;
+  return(.set.mbSetObj(mbSetObj));
+}
+
+######################### metaproteome processing #########################
+
+# log2 intensities with the undetected values missing. In a table of intensities 0 means not detected; in a table
+# already on the log2 scale 0 is a value and only empty cells are missing.
+.mmp_protein_log2 <- function(mat, normalized){
+  if(normalized) return(mat);
+  mat[!is.na(mat) & mat <= 0] <- NA;
+  log2(mat);
+}
+
+.mmp_median_center <- function(x){
+  med <- apply(x, 2, stats::median, na.rm = TRUE);
+  sweep(x, 2, med - stats::median(med, na.rm = TRUE), "-");
+}
+
+# Missing values filled for the methods that need a complete table: each KO's smallest detected value less log2(5),
+# the 1/5-of-minimum rule the metabolomics table of this module uses.
+.mmp_impute_low <- function(x){
+  low <- apply(x, 1, min, na.rm = TRUE) - log2(5);
+  inx <- which(is.na(x), arr.ind = TRUE);
+  if(nrow(inx)) x[inx] <- low[inx[, 1]];
+  x;
+}
+
+#' Keep the KOs detected in enough samples (metaproteome)
+#' @param smpl.perc smallest share of samples, 0 to 1, in which a KO must be detected
+MMPFilterProteome <- function(mbSetObj = NA, smpl.perc = 0.5){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  dataName <- mbSetObj$dataSet$name; module.type <- mbSetObj$module.type;
+  data <- as.matrix(readDataQs("data.prefilt", module.type, dataName));
+  det <- if(.is.normalized.input(mbSetObj)) !is.na(data) else !is.na(data) & data > 0;
+  keep <- rowMeans(det) >= smpl.perc & rowSums(det) >= 2;
+  if(!any(keep)){
+    AddErrMsg(paste0("No KO is detected in ", round(100 * smpl.perc), "% of the samples. Lower the percentage."));
+    return(0);
+  }
+  data <- data[keep, , drop = FALSE];
+  mbSetObj$dataSet$filt.data <- data;
+  mbSetObj$dataSet$ab.filtered <- TRUE;
+  mbSetObj$dataSet$var.filtered <- FALSE;
+  saveDataQs(data, "filt.data.orig", module.type, dataName);
+  current.proc$mic$data.proc <<- .mmp_impute_low(.mmp_protein_log2(data, .is.normalized.input(mbSetObj)));
+  current.msg <<- paste0(sum(!keep), " KOs detected in fewer than ", round(100 * smpl.perc), "% of the samples were removed; ",
+                         nrow(data), " remain.");
+  mbSetObj$dataSet$filt.msg <- current.msg;
+  return(.set.mbSetObj(mbSetObj));
+}
+
+#' Normalize a metaproteome
+#'
+#' Intensities are log2-transformed, then each sample is centred on the median of its detected KOs
+#' (method "median") or left as is ("none"). A table uploaded as normalized is used as uploaded.
+#' The values tested between groups keep their missing values; the complete table with low values filled in serves
+#' only the methods that cannot take missing values (PCA, Procrustes, DIABLO, MOFA, correlation, global test).
+MMPNormalizeProteome <- function(mbSetObj = NA, method = "median", autoScale = FALSE){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  dataName <- mbSetObj$dataSet$name; module.type <- mbSetObj$module.type;
+  normalized <- .is.normalized.input(mbSetObj);
+  data <- mbSetObj$dataSet$filt.data;
+  if(is.null(data)) data <- readDataQs("data.prefilt", module.type, dataName);
+  data <- as.matrix(data);
+
+  mbSetObj$dataSet$sample_data$sample_id <- rownames(mbSetObj$dataSet$sample_data);
+  sam <- phyloseq::sample_data(mbSetObj$dataSet$sample_data);
+  data <- data[, colnames(data) %in% rownames(sam), drop = FALSE];
+
+  lg <- .mmp_protein_log2(data, normalized);
+  lg <- lg[rowSums(!is.na(lg)) >= 2, colSums(!is.na(lg)) > 0, drop = FALSE];
+  if(nrow(lg) < 2){
+    AddErrMsg("Fewer than two KOs are detected in at least two samples.");
+    return(0);
+  }
+  nrm <- if(method == "median" && !normalized) .mmp_median_center(lg) else lg;
+  full <- .mmp_impute_low(nrm);
+  make.list <- function(x){
+    ps <- phyloseq::merge_phyloseq(phyloseq::otu_table(x, taxa_are_rows = TRUE), sam);
+    # merge_phyloseq may reorder the samples; keep table and object in the same order
+    list(merged_obj = list(OTU = ps), count_tables = list(OTU = as(phyloseq::otu_table(ps), "matrix")));
+  }
+  norm.list <- make.list(full);
+  ord <- colnames(norm.list$count_tables$OTU);
+  saveDataQs(make.list(.mmp_impute_low(lg)), "phyloseq_prenorm_objs.qs", module.type, dataName);
+  saveDataQs(norm.list, "phyloseq_objs.qs", module.type, dataName);
+  shadow_save(norm.list, "prescale.phyobj.qs");
+  mbSetObj$dataSet$proc.phyobj <- norm.list$merged_obj$OTU;
+  mbSetObj$dataSet$norm.phyobj <- norm.list$merged_obj$OTU;
+  mbSetObj$dataSet$mmp.protein <- nrm[rownames(norm.list$count_tables$OTU), ord, drop = FALSE];
+
+  tab <- norm.list$count_tables$OTU;
+  current.proc$mic$data.norm.orig <<- tab;
+  if(.mmp_flag(autoScale)){
+    tab <- t(scale(t(tab)));
+    attr(tab, "scaled:center") <- attr(tab, "scaled:scale") <- NULL;
+    tab[!is.finite(tab)] <- 0;
+  }
+  current.proc$mic$data.norm <<- tab;
+  current.proc$mic$data.proc <<- tab;
+
+  n.mis <- sum(is.na(nrm));
+  msg <- c(if(normalized) "The values were uploaded as normalized and log2-transformed and are used as they are."
+           else if(method == "median") "Intensities were log2-transformed and each sample was centred on the median of its detected KOs."
+           else "Intensities were log2-transformed; samples were not adjusted.",
+           paste0(n.mis, " values (", round(100 * n.mis / length(nrm), 1), "%) are not detected. ",
+                  "The group comparison leaves them out; the multivariate and correlation methods use one fifth of the KO's smallest detected value."));
+  current.msg <<- paste(msg, collapse = " ");
+  mbSetObj$dataSet$norm.msg <- current.msg;
+  return(.set.mbSetObj(mbSetObj));
+}
+
+######################### linear model with missing values #########################
+
+# limma on a matrix with missing values. meta: data frame with the samples of mat as row names. var is a factor compared
+# comp - ref, or a numeric variable (disc = FALSE). A KO is tested when each group has at least min.n values
+# (numeric variable: at least 2 * min.n values).
+# returns data frame Log2FC (or Coefficient), St.Error, P_value, FDR and n per group, one row per KO tested.
+.mmp_limma <- function(mat, meta, var, comp = NULL, ref = NULL, disc = TRUE, covars = character(), num.vars = character(),
+                       block = "NA", min.n = 3L){
+  meta <- as.data.frame(meta, stringsAsFactors = FALSE)[colnames(mat), , drop = FALSE];
+  if(disc){
+    keep <- as.character(meta[[var]]) %in% c(comp, ref);
+    mat <- mat[, keep, drop = FALSE]; meta <- meta[keep, , drop = FALSE];
+    x <- as.numeric(as.character(meta[[var]]) == comp);
+  }else{
+    x <- suppressWarnings(as.numeric(as.character(meta[[var]])));
+    mat <- mat[, is.finite(x), drop = FALSE]; meta <- meta[is.finite(x), , drop = FALSE]; x <- x[is.finite(x)];
+  }
+  if(ncol(mat) < 2 * min.n) stop("Too few samples for the comparison.", call. = FALSE);
+  if(disc && (sum(x == 1) < min.n || sum(x == 0) < min.n)){
+    stop("Each group needs at least ", min.n, " samples (", comp, ": ", sum(x == 1), ", ", ref, ": ", sum(x == 0), ").", call. = FALSE);
+  }
+  design <- cbind(Intercept = 1, effect = x);
+  for(cv in covars){
+    z <- as.character(meta[[cv]]);
+    if(cv %in% num.vars){
+      z <- suppressWarnings(as.numeric(z));
+      if(anyNA(z)) stop("The covariate ", cv, " has values that are not numbers.", call. = FALSE);
+      design <- cbind(design, z);
+    }else if(length(unique(z)) > 1){
+      design <- cbind(design, stats::model.matrix(~ factor(z))[, -1, drop = FALSE]);
+    }
+  }
+  if(qr(design)$rank < ncol(design)) stop("The covariates cannot be separated from ", var, " in these samples.", call. = FALSE);
+  ok <- !is.na(mat);
+  n1 <- if(disc) rowSums(ok[, x == 1, drop = FALSE]) else rowSums(ok);
+  n0 <- if(disc) rowSums(ok[, x == 0, drop = FALSE]) else NULL;
+  tested <- if(disc) n1 >= min.n & n0 >= min.n else n1 >= 2 * min.n;
+  if(sum(tested) < 2) stop("Fewer than two KOs have at least ", min.n, " values in each group.", call. = FALSE);
+  y <- mat[tested, , drop = FALSE];
+  if(!is.null(block) && !block %in% c("NA", "")){
+    bl <- factor(as.character(meta[[block]]));
+    if(all(table(bl) == 1)) stop("The blocking factor ", block, " has no level with two samples of this comparison.", call. = FALSE);
+    cr <- limma::duplicateCorrelation(y, design, block = bl)$consensus.correlation;
+    if(!is.finite(cr)) stop("The within-", block, " correlation could not be estimated.", call. = FALSE);
+    fit <- limma::lmFit(y, design, block = bl, correlation = cr);
+  }else{
+    fit <- suppressWarnings(limma::lmFit(y, design));
+  }
+  fit <- limma::eBayes(fit);
+  res <- data.frame(Log2FC = fit$coefficients[, "effect"],
+                    St.Error = fit$stdev.unscaled[, "effect"] * sqrt(fit$s2.post),
+                    P_value = fit$p.value[, "effect"], row.names = rownames(y));
+  res$FDR <- stats::p.adjust(res$P_value, "fdr");
+  res$n.comp <- n1[tested];
+  if(disc) res$n.ref <- n0[tested] else names(res)[1] <- "Coefficient";
+  res <- res[is.finite(res$P_value), , drop = FALSE];
+  if(!nrow(res)) stop("No KO could be tested with this design.", call. = FALSE);
+  attr(res, "n.untested") <- nrow(mat) - nrow(res);
+  res;
+}
+
+#' Compare a metaproteome between groups (called by CompareMic, which prepares current.proc$meta_para)
+#' @return 3 when done, 0 otherwise
+MMPCompareProteome <- function(mbSetObj = NA, plvl = 0.05){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  p <- current.proc$meta_para;
+  disc <- p$analysis.type == "disc";
+  covars <- setdiff(p$fixed.effects, p$analysis.var);
+  mat <- mbSetObj$dataSet$mmp.protein;
+  if(is.null(mat)){
+    AddErrMsg("Normalize the metaproteome first (Data Processing).");
+    return(0);
+  }
+  res <- tryCatch(.mmp_limma(mat, p$input.meta, p$analysis.var, p$comp, p$ref, disc, covars,
+                             setdiff(covars, p$disc.effects), p$block),
+                  error = function(e){ AddErrMsg(conditionMessage(e)); NULL; });
+  if(is.null(res)) return(0);
+  sig <- res$FDR < plvl;
+  res <- res[order(!sig, res$P_value), , drop = FALSE];
+  untested <- attr(res, "n.untested"); if(is.null(untested)) untested <- nrow(mat) - nrow(res);
+
+  # detected / not detected per group for every KO: a KO seen in one group only has no test, not no difference
+  if(disc){
+    g <- as.character(p$input.meta[colnames(mat), p$analysis.var]);
+    det <- data.frame(KO = rownames(mat), detected.comp = rowSums(!is.na(mat[, g == p$comp, drop = FALSE])), samples.comp = sum(g == p$comp),
+                      detected.ref = rowSums(!is.na(mat[, g == p$ref, drop = FALSE])), samples.ref = sum(g == p$ref),
+                      tested = rownames(mat) %in% rownames(res));
+    names(det)[2:5] <- c(paste0("detected_", p$comp), paste0("samples_", p$comp), paste0("detected_", p$ref), paste0("samples_", p$ref));
+    fast.write(det, file = "metaproteome_detection.csv", row.names = FALSE);
+  }
+  tab <- signif(res[, 1:4], 3);
+  current.proc$mic$res_deAnal <<- tab;
+  current.proc$mic$sigfeat <<- rownames(tab)[seq_len(sum(sig))];
+  mbSetObj$analSet$maaslin$taxalvl <- "OTU";
+  current.msg <<- if(untested > 0) paste0(untested, " KOs were not tested because a group had fewer than 3 detected values",
+                                          if(disc) " (metaproteome_detection.csv lists the detection per group). " else ". ") else "";
+  .set.mbSetObj(mbSetObj);
+  return(3);
+}
+
+######################### expression relative to gene abundance #########################
+
+# Per-sample log2 ratio of expression to gene abundance.
+#   gene abundance:    each sample divided by its total over the KOs, log2
+#   metatranscriptome: the same; a KO without reads whose gene is detected is not expressed there and takes half of the
+#                      KO's smallest detected relative abundance
+#   metaproteome:      log2 intensity; not detected stays missing
+#   normalized expression (log2 already): used as uploaded
+# The two tables have no common scale, so each sample's expression is then shifted by one number, which puts the median
+# ratio of its KOs (detected in both tables) at 0: a ratio reads as "relative to the typical gene of the sample". Scaling
+# each table by its own total or median instead leaves an offset that differs between groups and moves every KO with it.
+# A gene not detected in the metagenome of a sample gives no ratio in that sample: no pseudo-count is added to the
+# denominator, which would turn missing coverage into high expression.
+.mmp_expr_ratio <- function(expr, gene, omics, normalized){
+  smp <- intersect(colnames(expr), colnames(gene));
+  kos <- intersect(rownames(expr), rownames(gene));
+  g.sum <- colSums(gene[, smp, drop = FALSE]);
+  if(any(g.sum <= 0)) stop("Samples without any metagenome reads: ", paste(smp[g.sum <= 0], collapse = ", "), call. = FALSE);
+  g <- sweep(gene[kos, smp, drop = FALSE], 2, g.sum, "/");
+  g[g <= 0] <- NA;
+  G <- log2(g);
+  e0 <- expr[, smp, drop = FALSE];
+  if(normalized){
+    detected <- !is.na(e0);
+    E <- e0;
+  }else if(omics == "metaproteome"){
+    E <- .mmp_protein_log2(e0, FALSE);
+    detected <- !is.na(E);
+  }else{
+    e.sum <- colSums(e0);
+    if(any(e.sum <= 0)) stop("Samples without any metatranscriptome reads: ", paste(smp[e.sum <= 0], collapse = ", "), call. = FALSE);
+    e <- sweep(e0, 2, e.sum, "/");
+    detected <- e > 0;
+    e[!detected] <- NA;
+    low <- suppressWarnings(apply(e, 1, min, na.rm = TRUE)) / 2;    # Inf for a KO without any read
+    inx <- which(is.na(e), arr.ind = TRUE);
+    if(nrow(inx)) e[inx] <- low[inx[, 1]];
+    e[!is.finite(e)] <- NA;
+    E <- log2(e);
+  }
+  E <- E[kos, , drop = FALSE]; detected <- detected[kos, , drop = FALSE];
+  no.gene <- is.na(G);
+  E[no.gene] <- NA;
+  G[is.na(E)] <- NA;
+  both <- E - G;
+  both[!detected] <- NA;       # the median is taken over KOs measured in both tables, not over filled-in values
+  n.both <- colSums(!is.na(both));
+  if(any(n.both < 10)) stop("Fewer than 10 KOs are detected in both tables in: ", paste(utils::head(smp[n.both < 10], 5), collapse = ", "),
+                            ". Remove these samples.", call. = FALSE);
+  E <- sweep(E, 2, apply(both, 2, stats::median, na.rm = TRUE), "-");
+  list(expr = E, gene = G, ratio = E - G, expr.without.gene = rowSums(detected & no.gene), detected = detected);
+}
+
+.mmp_expr_need <- function(mbSetObj){
+  if(!.mmp_is_expression(mbSetObj) || is.null(mbSetObj$dataSet$data.orig)) stop("Upload a metatranscriptome or metaproteome KO table first.", call. = FALSE);
+  if(is.null(mbSetObj$dataSet$mmp.gene)) stop("Upload the metagenome KO table of the same samples first.", call. = FALSE);
+  if(is.null(mbSetObj$dataSet$sample_data)) stop("Upload the metadata first.", call. = FALSE);
+  invisible(TRUE);
+}
+
+# metadata as text, one row per sample that is in the two tables and the metadata
+.mmp_expr_meta <- function(mbSetObj){
+  md <- mbSetObj$dataSet$sample_data;
+  rn <- rownames(md);
+  md <- as.data.frame(lapply(as.list(data.frame(md, check.names = FALSE)), as.character), stringsAsFactors = FALSE, check.names = FALSE);
+  rownames(md) <- rn;
+  md <- md[, setdiff(colnames(md), "sample_id"), drop = FALSE];
+  smp <- Reduce(intersect, list(colnames(mbSetObj$dataSet$data.orig), colnames(mbSetObj$dataSet$mmp.gene), rn));
+  md[smp, , drop = FALSE];
+}
+
+#' Check that the expression, metagenome and metadata tables belong together
+#' @return named vector of counts
+MMPExprIntegrity <- function(mbSetObj = NA){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  .mmp_expr_need(mbSetObj);
+  e <- mbSetObj$dataSet$data.orig; g <- mbSetObj$dataSet$mmp.gene; md <- .mmp_expr_meta(mbSetObj);
+  if(nrow(md) < 6) stop("Only ", nrow(md), " samples have the same name in the two tables and the metadata; at least 6 are needed (3 per group).", call. = FALSE);
+  kos <- intersect(rownames(e), rownames(g));
+  if(length(kos) < 10) stop("The two tables share only ", length(kos), " KOs; at least 10 are needed.", call. = FALSE);
+  normalized <- .is.normalized.input(mbSetObj);
+  e2 <- e[kos, rownames(md), drop = FALSE]; g2 <- g[kos, rownames(md), drop = FALSE];
+  e.mis <- if(normalized) is.na(e2) else is.na(e2) | e2 <= 0;
+  pct <- function(x) paste0(round(100 * mean(x), 1), "%");
+  c(expr_samples = ncol(e), gene_samples = ncol(g), meta_samples = nrow(mbSetObj$dataSet$sample_data), matched = nrow(md),
+    expr_kos = nrow(e), gene_kos = nrow(g), shared_kos = length(kos),
+    expr_dropped = mbSetObj$dataSet$n.dropped.expr, gene_dropped = mbSetObj$dataSet$n.dropped.gene,
+    expr_undetected = pct(e.mis), gene_undetected = pct(g2 <= 0), expr_without_gene = pct(!e.mis & g2 <= 0));
+}
+
+#' Discrete metadata columns with two or more groups of at least three matched samples
+MMPExprFactors <- function(mbSetObj = NA){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  .mmp_expr_need(mbSetObj);
+  md <- .mmp_expr_meta(mbSetObj);
+  disc <- mbSetObj$dataSet$meta_info$disc.inx;
+  nms <- if(is.null(names(disc))) colnames(md) else intersect(colnames(md), names(disc)[disc]);
+  ok <- vapply(nms, function(n) sum(table(md[[n]]) >= 3) >= 2, logical(1));
+  if(!any(ok)) stop("No metadata column has two groups of at least three matched samples.", call. = FALSE);
+  nms[ok];
+}
+
+MMPExprGroups <- function(mbSetObj = NA, var){
+  tb <- table(.mmp_expr_meta(.get.mbSetObj(mbSetObj))[[var]]);
+  names(tb)[tb >= 3];
+}
+
+#' Metadata columns that can be covariates or a blocking factor
+MMPExprColumns <- function(mbSetObj = NA) colnames(.mmp_expr_meta(.get.mbSetObj(mbSetObj)));
+
+.mmp_ko_names <- function(kos){
+  dic <- tryCatch(.read.microbiomeanalyst.lib.rds("ko_dic.rds", "ko"), error = function(e) NULL);
+  if(is.null(dic) || !all(c("KO", "Name") %in% colnames(dic))) return(rep("", length(kos)));
+  nm <- as.character(dic$Name)[match(kos, dic$KO)];
+  ifelse(is.na(nm), "", nm);
+}
+
+#' Test expression relative to gene abundance between two groups
+#' @param min.n smallest number of samples with a ratio in each group
+#' @return named vector: tested, up, down, untested
+MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), block = "NA", min.n = 3L, plvl = 0.05){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  .mmp_expr_need(mbSetObj);
+  if(identical(comp, ref)) stop("Choose two different groups.", call. = FALSE);
+  covars <- setdiff(covars[nzchar(covars)], "NA");
+  if(var %in% c(covars, block) || block %in% covars) stop("The comparison, the covariates and the blocking factor must be different columns.", call. = FALSE);
+  if(!is.finite(plvl) || plvl <= 0 || plvl > 1) stop("The FDR cutoff must be between 0 and 1.", call. = FALSE);
+  min.n <- max(3L, as.integer(min.n));
+  md <- .mmp_expr_meta(mbSetObj);
+  smp <- rownames(md);
+  normalized <- .is.normalized.input(mbSetObj);
+  r <- .mmp_expr_ratio(mbSetObj$dataSet$data.orig[, smp, drop = FALSE], mbSetObj$dataSet$mmp.gene[, smp, drop = FALSE],
+                       mbSetObj$micOmics, normalized);
+  num <- names(mbSetObj$dataSet$meta_info$cont.inx)[mbSetObj$dataSet$meta_info$cont.inx];
+  num <- if(is.null(num)) character() else num;
+  # a KO whose ratio does not vary carries no information
+  vary <- apply(r$ratio, 1, function(x) isTRUE(stats::var(x, na.rm = TRUE) > 0));
+  if(sum(vary) < 2) stop("Fewer than two KOs have a ratio that varies between samples.", call. = FALSE);
+  fit <- .mmp_limma(r$ratio[vary, , drop = FALSE], md, var, comp, ref, TRUE, covars, num, block, min.n);
+  kos <- rownames(fit);
+  g <- md[[var]];
+  mean.in <- function(m, grp) rowMeans(m[kos, g == grp, drop = FALSE], na.rm = TRUE);
+  res <- data.frame(KO = kos, Name = .mmp_ko_names(kos),
+                    ratio.comp = mean.in(r$ratio, comp), ratio.ref = mean.in(r$ratio, ref),
+                    expr.diff = mean.in(r$expr, comp) - mean.in(r$expr, ref),
+                    gene.diff = mean.in(r$gene, comp) - mean.in(r$gene, ref),
+                    Log2FC = fit$Log2FC, St.Error = fit$St.Error, P_value = fit$P_value, FDR = fit$FDR,
+                    n.comp = fit$n.comp, n.ref = fit$n.ref, expr.without.gene = r$expr.without.gene[kos],
+                    stringsAsFactors = FALSE);
+  res <- res[order(res$P_value), , drop = FALSE];
+  rownames(res) <- NULL;
+  out <- res;
+  names(out) <- c("KO", "Name", paste0("Mean log2 ratio (", comp, ")"), paste0("Mean log2 ratio (", ref, ")"),
+                  "Expression difference (log2)", "Gene abundance difference (log2)", "Ratio log2FC", "Standard error", "P value", "FDR",
+                  paste0("Samples with a ratio (", comp, ")"), paste0("Samples with a ratio (", ref, ")"),
+                  "Samples with expression but no gene detected");
+  utils::write.csv(out, "expression_vs_gene.csv", row.names = FALSE);
+  utils::write.csv(data.frame(KO = rownames(r$ratio), signif(r$ratio, 6), check.names = FALSE), "expression_gene_log2ratio.csv", row.names = FALSE);
+  mbSetObj$analSet$mmp.expr <- list(res = res, r = r, var = var, comp = comp, ref = ref, covars = covars, block = block, group = g,
+                                    plvl = plvl, omics = mbSetObj$micOmics);
+  .set.mbSetObj(mbSetObj);
+  sig <- res$FDR < plvl;
+  c(shared = nrow(r$ratio), tested = nrow(res), untested = nrow(r$ratio) - nrow(res), up = sum(sig & res$Log2FC > 0), down = sum(sig & res$Log2FC < 0));
+}
+
+.mmp_expr_result <- function(mbSetObj){
+  x <- mbSetObj$analSet$mmp.expr;
+  if(is.null(x)) stop("Run the comparison first.", call. = FALSE);
+  x;
+}
+
+#' The result table, as text, for the page
+MMPExprTable <- function(mbSetObj = NA, n = 1000L){
+  x <- .mmp_expr_result(.get.mbSetObj(mbSetObj));
+  d <- utils::head(x$res, n);
+  f <- function(v) formatC(v, format = "f", digits = 2);
+  p <- function(v) format(signif(v, 3), trim = TRUE);
+  data.frame(ko = d$KO, name = d$Name, ratio_comp = f(d$ratio.comp), ratio_ref = f(d$ratio.ref), expr = f(d$expr.diff), gene = f(d$gene.diff),
+             log2fc = f(d$Log2FC), p = vapply(d$P_value, p, ""), fdr = vapply(d$FDR, p, ""), n = paste0(d$n.comp, " / ", d$n.ref),
+             nogene = as.character(d$expr.without.gene), sig = ifelse(d$FDR < x$plvl, "yes", "no"), stringsAsFactors = FALSE);
+}
+
+.mmp_omics_noun <- function(omics) if(omics == "metaproteome") "protein" else "transcript";
+
+.mmp_device <- function(imgName, format, dpi, w, h){
+  Cairo::Cairo(file = paste0(imgName, ".", format), width = w, height = h, type = format, bg = "white", unit = "in", dpi = dpi);
+}
+
+#' Change in expression against change in gene abundance, one point per KO
+#'
+#' On the diagonal expression follows the gene; the distance from it is the change in expression relative to gene abundance.
+MMPPlotExpr <- function(mbSetObj = NA, imgName, format = "png", dpi = 72, labels = 10L){
+  x <- .mmp_expr_result(.get.mbSetObj(mbSetObj));
+  d <- x$res;
+  lv <- c(paste("Higher in", x$comp), paste("Higher in", x$ref), "Not significant");
+  d$call <- factor(ifelse(d$FDR >= x$plvl, lv[3], ifelse(d$Log2FC > 0, lv[1], lv[2])), levels = lv);
+  d <- d[order(d$call == lv[3], decreasing = TRUE), ];
+  top <- utils::head(d[d$FDR < x$plvl, ][order(d$P_value[d$FDR < x$plvl]), ], labels);
+  noun <- .mmp_omics_noun(x$omics);
+  plt <- ggplot2::ggplot(d, ggplot2::aes(x = gene.diff, y = expr.diff, colour = call)) +
+    ggplot2::geom_hline(yintercept = 0, colour = "grey85") + ggplot2::geom_vline(xintercept = 0, colour = "grey85") +
+    ggplot2::geom_abline(slope = 1, intercept = 0, linetype = "dashed", colour = "grey40") +
+    ggplot2::geom_point(size = 2, alpha = 0.75) +
+    ggplot2::scale_colour_manual(values = stats::setNames(c("#D55E00", "#0072B2", "grey70"), lv), drop = FALSE) +
+    ggplot2::labs(x = paste0("Gene abundance, log2 difference (", x$comp, " - ", x$ref, ")"),
+                  y = paste0(if(noun == "protein") "Protein" else "Transcript", " abundance, log2 difference (", x$comp, " - ", x$ref, ")"),
+                  colour = paste0(if(noun == "protein") "Protein" else "Transcript", " relative to gene (FDR < ", x$plvl, ")")) +
+    ggplot2::theme_bw(base_size = 12) + ggplot2::theme(legend.position = "bottom", legend.direction = "vertical");
+  if(nrow(top)) plt <- plt + ggrepel::geom_text_repel(data = top, ggplot2::aes(label = KO), size = 3.4, show.legend = FALSE, max.overlaps = Inf);
+  .mmp_device(imgName, format, dpi, 8, 8);
+  on.exit(grDevices::dev.off(), add = TRUE);
+  print(plt);
+  "OK";
+}
+
+#' Gene abundance, expression and their ratio for one KO, by group
+MMPPlotExprKO <- function(mbSetObj = NA, ko, imgName, format = "png", dpi = 72){
+  x <- .mmp_expr_result(.get.mbSetObj(mbSetObj));
+  if(!ko %in% rownames(x$r$ratio)) stop("KO not found: ", ko, call. = FALSE);
+  y <- if(.mmp_omics_noun(x$omics) == "protein") "Protein" else "Transcript";
+  pan <- c("Gene", y, paste(y, "relative to gene"));
+  d <- data.frame(group = rep(x$group, 3), panel = factor(rep(pan, each = length(x$group)), levels = pan),
+                  value = c(x$r$gene[ko, ], x$r$expr[ko, ], x$r$ratio[ko, ]));
+  d <- d[d$group %in% c(x$comp, x$ref) & !is.na(d$value), , drop = FALSE];
+  d$group <- factor(d$group, levels = c(x$ref, x$comp));
+  plt <- ggplot2::ggplot(d, ggplot2::aes(x = group, y = value, colour = group)) +
+    ggplot2::geom_boxplot(outlier.shape = NA, fill = NA) +
+    ggplot2::geom_point(position = ggplot2::position_jitter(width = 0.12, height = 0, seed = 1), alpha = 0.7) +
+    ggplot2::facet_wrap(~ panel, scales = "free_y") +
+    ggplot2::scale_colour_manual(values = stats::setNames(c("#0072B2", "#D55E00"), c(x$ref, x$comp)), guide = "none") +
+    ggplot2::labs(x = NULL, y = "log2", title = trimws(paste(ko, .mmp_ko_names(ko)))) + ggplot2::theme_bw(base_size = 12);
+  .mmp_device(imgName, format, dpi, 9, 4.2);
+  on.exit(grDevices::dev.off(), add = TRUE);
+  print(plt);
+  "OK";
+}
+
+#' Share of the uploaded values that are not detected, in percent (metaproteome)
+MMPUndetectedPercent <- function(mbSetObj = NA){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  m <- mbSetObj$dataSet$data.orig;
+  round(100 * mean(is.na(.mmp_protein_log2(m, .is.normalized.input(mbSetObj)))), 1);
+}

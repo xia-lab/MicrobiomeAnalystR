@@ -72,8 +72,8 @@ CreateMMPFakeFile <- function(mbSetObj,isNormalized="true",isNormalizedMet="true
     
     #make hierarchies
     
-    ranks <- c(GetMetaTaxaInfo(mbSetObj), "OTU")
-    ranks <- unique(ranks)
+    # a KO table has no taxonomy ranks
+    ranks <- if(mbSetObj$micDataType == "ko") "OTU" else unique(c(GetMetaTaxaInfo(mbSetObj), "OTU"))
     data.list <- list()
     data.list$merged_obj <- vector(length = length(ranks), "list")
     data.list$count_tables <- vector(length = length(ranks), "list")
@@ -92,6 +92,13 @@ CreateMMPFakeFile <- function(mbSetObj,isNormalized="true",isNormalizedMet="true
     
     saveDataQs(data.list, "phyloseq_prenorm_objs.qs",module.type, mbSetObj$dataSet$name);  
     saveDataQs(data.list, "phyloseq_objs.qs",module.type, mbSetObj$dataSet$name);  
+
+    if(.mmp_is_proteome(mbSetObj)){   # uploaded normalized and log2-transformed: only the missing values need handling
+      .set.mbSetObj(mbSetObj);
+      ok <- MMPNormalizeProteome(mbSetObj, "none");
+      if(identical(ok, 0)) return(0);
+      mbSetObj <- if(.on.public.web) .get.mbSetObj(NA) else ok;
+    }
     
   }
   
@@ -407,6 +414,7 @@ CompareMic <- function(mbSetObj, taxalvl,initDE=1,
   disc.effects <- fixed.effects[fixed.types == "disc"]
   
   # build refs vector (may need to add for blocking too)
+  refs <- c()
   if(length(disc.effects) > 0){
     if(analysis.type == "disc"){
       refs <- paste0(analysis.var, ",", ref)
@@ -445,6 +453,9 @@ CompareMic <- function(mbSetObj, taxalvl,initDE=1,
                                 disc.effects=disc.effects,comp=comp,ref=ref,refs=refs,block=block,
                                 norm.method=norm.method,trans.method =trans.method)
   
+  if(.mmp_is_proteome(mbSetObj)){   # intensities with missing values: limma, not the read-count model
+    return(MMPCompareProteome(mbSetObj, plvl))
+  }
   if(micDataType=="ko"){
     micdat <- phyloseq_objs$count_tables[["OTU"]]
     micdat.de <- doMaAslin(micdat,plvl)
@@ -771,14 +782,14 @@ PrepareResTable <- function(mbSetObj,micDataType,taxalvl,is.norm=F){
     taxalvl =="OTU"
     resTab = current.proc$mic$res_deAnal
     sigfeat <- current.proc$mic$sigfeat
-    fileName <- paste0("maaslin_output.csv");
+    fileName <- if(.mmp_is_proteome(mbSetObj)) "metaproteome_limma_output.csv" else "maaslin_output.csv";
   }
   
   sig.count <- length(sigfeat);
   if(sig.count == 0){
     resMsg <<- "No significant microbiome features were identified using the given p value cutoff.";
   }else{
-    resMsg <<- paste("A total of", sig.count,"significant", ifelse(taxalvl=="OTU",taxalvl,tolower(taxalvl)) , "were identified, ");
+    resMsg <<- paste("A total of", sig.count,"significant", if(micDataType=="ko") "KOs" else ifelse(taxalvl=="OTU",taxalvl,tolower(taxalvl)) , "were identified, ");
   }
   
   if(is.norm){
@@ -788,6 +799,7 @@ PrepareResTable <- function(mbSetObj,micDataType,taxalvl,is.norm=F){
   }
   
   input.data = ov_qs_read(phylonm)$count_tables[[taxalvl]]
+  if(.mmp_is_proteome(mbSetObj)) input.data <- mbSetObj$dataSet$mmp.protein   # box plots show detected values only
   analysis.var = current.proc$meta_para$analysis.var
   # put results in mbSetObj, learn pattern of analysis set
   
