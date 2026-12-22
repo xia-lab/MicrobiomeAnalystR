@@ -1,4 +1,4 @@
-context("Metabolic Interactions module (m12_workflow.R)")
+context("Microbial Systems Network module (m12_workflow.R)")
 
 env <- new.env(parent = globalenv())
 suppressMessages({

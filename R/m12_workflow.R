@@ -1,6 +1,6 @@
 ##################################################
 ## R script for MicrobiomeAnalyst
-## Metabolic Interactions (standalone module): a list of taxa or an abundance table, matched to the genome-scale
+## Microbial Systems Network (standalone module): a list of taxa or an abundance table, matched to the genome-scale
 ## metabolic models (GEMs) of MicrobiomeNet. Called from ctx/GemBean.java (pages Secure/gem/*.xhtml). The pairwise
 ## indices, the matching and the sample scores are those of m12_gem.R.
 ##
