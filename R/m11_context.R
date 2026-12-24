@@ -7,8 +7,9 @@
 ## animal catalogues and whatever is added later). Each holds the catalogue's species (context_species.tsv), its map
 ## to NCBI taxonomy (crosswalk/msp_to_ncbi.tsv), the completeness of every KEGG module in every genome
 ## (metabolic_completeness_all.parquet and _core.parquet), the CAZy families each genome carries
-## (cazy_family_carriage.tsv) and the module names (module_names.tsv). A folder is a catalogue if it holds a
-## summary.json, so new catalogues need no code change.
+## (cazy_family_carriage.tsv), the antibiotic-resistance determinants they carry (mustard_, resfinder_ and
+## resfinderfg_carriage.parquet, with the classes in resistance_class_mapping.tsv) and the module names
+## (module_names.tsv). A folder is a catalogue if it holds a summary.json, so new catalogues need no code change.
 ##
 ## What is computed: the uploaded taxa are matched to the catalogue's genomes (MSPs), and a genome counts as a
 ## carrier of a module when its completeness reaches the cutoff. A taxon's carrier share is the share of its genomes
@@ -29,6 +30,13 @@
                 mm_5_0_gut = "Mouse gut", rn_5_9_gut = "Rat gut", ssc_9_3_gut = "Pig gut",
                 clf_1_0_gut = "Dog gut", fc_1_3_gut = "Cat gut", oc_5_7_gut = "Rabbit gut",
                 gg_13_6_caecal = "Chicken caecum");
+
+# What the resistance table says in place of a drug class when the annotation source gives none, by the mapping's own
+# status. These stand in a column of classes, so they have to read as an answer, not as a blank.
+.m11_class_gaps <- c(family_only_no_exact_class_crosswalk = "Gene family only; the source infers no drug class",
+                     unclassified_source_missing = "Not classified in the source",
+                     source_non_antibiotic_category = "Not an antibiotic class",
+                     none = "Not in the class mapping");
 
 .m11_lib <- function(){
   dir <- Sys.getenv("CTX_LIB_DIR", "");
@@ -279,6 +287,49 @@ M11GetGroupColumns <- function(){
   out;
 }
 
+# The resistance determinants of a catalogue, from its three annotation sources, as one genome x determinant carrier
+# matrix. A determinant is keyed by its database and its own label, because the databases name genes differently and
+# the same label in two of them is not the same call. Each determinant carries the antimicrobial class the pinned
+# ResFinder 2.4.0 metadata gives it; a determinant the source leaves unclassified says so rather than being dropped.
+.m11_resistance <- function(dir, genes){
+  dbs <- c(mustard = "MUSTARD", resfinder = "ResFinder", resfinderfg = "ResFinderFG");
+  map <- tryCatch(.m11_read_tsv(file.path(.m11_lib(), "resistance_class_mapping.tsv")), error = function(e) NULL);
+  key <- function(db, ann) paste(db, ann, sep = "\u2016");
+  rows <- NULL;
+  for(db in names(dbs)){
+    f <- file.path(dir, paste0(db, "_carriage.parquet"));
+    if(!file.exists(f)) next;
+    d <- tryCatch(.m11_read_parquet(f), error = function(e) NULL);
+    if(is.null(d) || !nrow(d)) next;
+    if(identical(genes, "core")) d <- d[tolower(as.character(d$has_core_gene)) %in% c("true", "1", "yes"), , drop = FALSE];
+    if(!nrow(d)) next;
+    rows <- rbind(rows, data.frame(id = key(db, d$annotation), genome = d$msp_name, db = unname(dbs[db]),
+                                   name = d$annotation, stringsAsFactors = FALSE));
+  }
+  if(is.null(rows)) return(list(carrier = matrix(0, 0, 0), class = character(0), db = character(0),
+                                name = character(0)));
+  id <- sort(unique(rows$id));
+  genome <- sort(unique(rows$genome));
+  carrier <- matrix(0, length(genome), length(id), dimnames = list(genome, id));
+  carrier[cbind(match(rows$genome, genome), match(rows$id, id))] <- 1;
+  one <- rows[match(id, rows$id), , drop = FALSE];
+  cls <- rep(unname(.m11_class_gaps["none"]), length(id));
+  if(!is.null(map)){
+    # Where the source gives no drug class, the table says which kind of gap it is instead of leaving the cell empty.
+    gap <- .m11_class_gaps;
+    lab <- ifelse(is.na(map$antimicrobial_class) | !nzchar(map$antimicrobial_class),
+                  unname(gap[map$status]),
+                  ifelse(map$status %in% "source_non_antibiotic_category",
+                         paste0(map$antimicrobial_class, " (not an antibiotic class)"), map$antimicrobial_class));
+    lab[is.na(lab)] <- "Not classified in the source";
+    j <- match(key(map$database, map$annotation), id);
+    ok <- !is.na(j);
+    cls[j[ok]] <- lab[ok];
+  }
+  list(carrier = carrier, class = stats::setNames(cls, id), db = stats::setNames(one$db, id),
+       name = stats::setNames(one$name, id));
+}
+
 # samples x features: each taxon's share, weighted by its abundance among the matched taxa of that sample.
 .m11_sample_score <- function(share, rel){
   w <- rel[rownames(share), , drop = FALSE];
@@ -320,13 +371,18 @@ M11SetContext <- function(genes = "all", cutoff = 0.9, min.prev = 0.1){
   carrier[cbind(match(cz$msp_name, genome), match(cz$cazy_family, fam))] <- 1;
   cazy <- .m11_sample_score(.m11_taxon_share(carrier, set$msps), set$rel);
 
+  rz <- .m11_resistance(dir, genes);
+  resist <- if(nrow(rz$carrier)) .m11_sample_score(.m11_taxon_share(rz$carrier, set$msps), set$rel)
+            else matrix(numeric(0), 0, ncol(mod), dimnames = list(NULL, colnames(mod)));
+
   keep <- function(x) x[rowMeans(x > 0) >= min.prev, , drop = FALSE];
-  n.mod <- nrow(mod); n.cz <- nrow(cazy);
-  mod <- keep(mod); cazy <- keep(cazy);
+  n.mod <- nrow(mod); n.cz <- nrow(cazy); n.rz <- nrow(resist);
+  mod <- keep(mod); cazy <- keep(cazy); resist <- keep(resist);
   if(!nrow(mod)) stop("No module is present in that share of the samples. Lower the prevalence filter.", call. = FALSE);
 
   names.tab <- .m11_read_tsv(file.path(dir, "module_names.tsv"));
   set$res <- list(genes = genes, cutoff = cutoff, min.prev = min.prev, modules = mod, cazy = cazy,
+                  resistance = resist, resist.class = rz$class, resist.db = rz$db, resist.name = rz$name,
                   covered = colSums(set$rel[names(set$msps), , drop = FALSE]),
                   module.name = stats::setNames(names.tab$name, names.tab$id),
                   module.type = stats::setNames(names.tab$type, names.tab$id));
@@ -337,9 +393,15 @@ M11SetContext <- function(genes = "all", cutoff = 0.9, min.prev = 0.1){
                    "ctx_module_potential.csv", row.names = FALSE, na = "");
   utils::write.csv(data.frame(CAZy_family = rownames(cazy), cazy, check.names = FALSE),
                    "ctx_cazy_potential.csv", row.names = FALSE, na = "");
-  c(samples = ncol(mod), modules = nrow(mod), cazy = nrow(cazy),
+  if(nrow(resist)){
+    utils::write.csv(data.frame(Determinant = unname(rz$name[rownames(resist)]),
+                                Database = unname(rz$db[rownames(resist)]),
+                                Resistance_class = unname(rz$class[rownames(resist)]), resist, check.names = FALSE),
+                     "ctx_resistance_potential.csv", row.names = FALSE, na = "");
+  }
+  c(samples = ncol(mod), modules = nrow(mod), cazy = nrow(cazy), resistance = nrow(resist),
     coverage = sprintf("%.0f", 100 * mean(set$res$covered)),
-    dropped.modules = n.mod - nrow(mod), dropped.cazy = n.cz - nrow(cazy));
+    dropped.modules = n.mod - nrow(mod), dropped.cazy = n.cz - nrow(cazy), dropped.resistance = n.rz - nrow(resist));
 }
 
 # Wilcoxon for two groups, Kruskal-Wallis for more; BH over the features tested.
@@ -439,6 +501,36 @@ M11GetCazyTable <- function(){
              fdr = if(is.null(tab$FDR)) "" else format(signif(tab$FDR, 3)), stringsAsFactors = FALSE);
 }
 
+#' Compare the resistance determinants between groups (or rank them when no factor is chosen)
+#' @return Named vector: features, method, significant, top, top.class
+M11CompareResistance <- function(meta = ""){
+  res <- .m11_get("res");
+  if(!nrow(res$resistance)){
+    stop("No resistance determinant of this catalogue passed the prevalence filter. Lower it in the context settings.",
+         call. = FALSE);
+  }
+  tab <- .m11_analyse("resistance", meta);
+  out <- data.frame(Determinant = unname(res$resist.name[tab$Feature]), Database = unname(res$resist.db[tab$Feature]),
+                    Resistance_class = unname(res$resist.class[tab$Feature]),
+                    tab[setdiff(names(tab), "Feature")], check.names = FALSE, stringsAsFactors = FALSE);
+  utils::write.csv(out, "ctx_resistance_tests.csv", row.names = FALSE, na = "");
+  sig <- if(is.null(tab$FDR)) NA_integer_ else sum(tab$FDR < 0.05, na.rm = TRUE);
+  c(features = nrow(tab), method = if(is.null(tab$Method)) "" else tab$Method[1],
+    significant = if(is.na(sig)) "" else as.character(sig),
+    top = unname(res$resist.name[tab$Feature[1]]), top.class = unname(res$resist.class[tab$Feature[1]]));
+}
+
+M11GetResistanceTable <- function(){
+  t <- .m11_tested("resistance"); res <- .m11_get("res"); tab <- t$tab;
+  grp <- setdiff(names(tab), c("Feature", "P_value", "FDR", "Method", "Mean", "SD", "Prevalence"));
+  data.frame(determinant = unname(res$resist.name[tab$Feature]), database = unname(res$resist.db[tab$Feature]),
+             class = unname(res$resist.class[tab$Feature]),
+             group1 = if(length(grp) >= 1) .m11_pct(tab[[grp[1]]]) else .m11_pct(tab$Mean),
+             group2 = if(length(grp) >= 2) .m11_pct(tab[[grp[2]]]) else .m11_pct(tab$Prevalence),
+             p = if(is.null(tab$P_value)) "" else format(signif(tab$P_value, 3)),
+             fdr = if(is.null(tab$FDR)) "" else format(signif(tab$FDR, 3)), stringsAsFactors = FALSE);
+}
+
 .m11_device <- function(imgName, format, dpi, width, height){
   if(!format %in% c("png", "pdf", "svg", "tiff")) stop("Unsupported image format.", call. = FALSE);
   Cairo::Cairo(file = paste0(imgName, ".", format), unit = "in", dpi = dpi, width = width, height = height,
@@ -452,7 +544,15 @@ M11GetCazyTable <- function(){
   t <- .m11_tested(what); tab <- t$tab;
   top <- max(2L, min(as.integer(top), nrow(tab)));
   f <- tab$Feature[seq_len(top)];
-  nm <- if(identical(what, "modules")) paste0(f, ": ", .m11_short(unname(.m11_get("res")$module.name[f]))) else f;
+  res <- .m11_get("res");
+  nm <- if(identical(what, "modules")) paste0(f, ": ", .m11_short(unname(res$module.name[f])))
+        else if(identical(what, "resistance")){
+          # The drug class goes in the strip, but a gap label is long and says nothing here: the table carries it.
+          cl <- unname(res$resist.class[f]);
+          ifelse(cl %in% .m11_class_gaps, unname(res$resist.name[f]),
+                 paste0(unname(res$resist.name[f]), " (", .m11_short(cl, 30), ")"));
+        }
+        else f;
   if(is.null(t$g)){
     d <- data.frame(Feature = factor(nm, rev(nm)), Value = rowMeans(t$x[f, , drop = FALSE]));
     p <- ggplot2::ggplot(d, ggplot2::aes(x = Feature, y = Value)) +
@@ -486,6 +586,11 @@ M11PlotModules <- function(imgName, format = "png", dpi = 72, top = 9L){
 
 M11PlotCazy <- function(imgName, format = "png", dpi = 72, top = 9L){
   .m11_draw_features("cazy", imgName, format, dpi, top, "Share of the matched community carrying the family");
+}
+
+M11PlotResistance <- function(imgName, format = "png", dpi = 72, top = 9L){
+  .m11_draw_features("resistance", imgName, format, dpi, top,
+                     "Share of the matched community carrying the determinant");
 }
 
 #' The modules of the catalogue, for the menu of the carriers page

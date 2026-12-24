@@ -282,6 +282,30 @@ test_that("with no factor the modules are ranked instead, and the headers say so
   expect_equal(env$M11GetModuleTable()$p[1], "")
 })
 
+test_that("the resistance reader keys a determinant by its database, and names the gap when there is no class", {
+  skip_if_not(has.lib(), "the ctx reference library is not installed")
+  rz <- env$.m11_resistance(file.path(lib.dir, "ctx", "hs_10_4_gut"), "all")
+  expect_true(nrow(rz$carrier) > 100)
+  expect_true(all(rz$carrier %in% c(0, 1)))
+  expect_equal(sort(unique(unname(rz$db))), c("MUSTARD", "ResFinder", "ResFinderFG"))
+  expect_true(all(nzchar(rz$class)))                                   # never a blank class cell
+  expect_true(any(rz$class %in% env$.m11_class_gaps))                  # the gaps are named
+  expect_equal(length(rz$class), ncol(rz$carrier))
+  # a determinant of one database is not merged into another that spells it the same way
+  expect_equal(length(unique(names(rz$name))), ncol(rz$carrier))
+  expect_true(any(duplicated(unname(rz$name))))
+})
+
+test_that("core genes can only lose resistance determinants", {
+  skip_if_not(has.lib(), "the ctx reference library is not installed")
+  all.rz <- env$.m11_resistance(file.path(lib.dir, "ctx", "hs_10_4_gut"), "all")
+  core.rz <- env$.m11_resistance(file.path(lib.dir, "ctx", "hs_10_4_gut"), "core")
+  both <- intersect(colnames(all.rz$carrier), colnames(core.rz$carrier))
+  g <- intersect(rownames(all.rz$carrier), rownames(core.rz$carrier))
+  expect_true(length(both) > 5)
+  expect_true(all(core.rz$carrier[g, both] <= all.rz$carrier[g, both]))
+})
+
 test_that("the CAZy comparison answers in the same shape", {
   skip_if_not(has.lib(), "the ctx reference library is not installed")
   owd <- setwd(new.dir()); on.exit(setwd(owd))
@@ -294,6 +318,42 @@ test_that("the CAZy comparison answers in the same shape", {
   expect_true(as.integer(n["features"]) > 50)
   expect_true(file.exists("ctx_cazy_tests.csv"))
   expect_true(nrow(env$M11GetCazyTable()) > 50)
+})
+
+test_that("the resistance comparison scores determinants of all three databases together", {
+  skip_if_not(has.lib(), "the ctx reference library is not installed")
+  owd <- setwd(new.dir()); on.exit(setwd(owd))
+  dir <- new.dir()
+  f <- write.table.file(dir, gut.taxa)
+  env$M11ReadAbundance(f$ab, "ab.txt", f$meta, "meta.txt")
+  env$M11MatchCatalogue("hs_10_4_gut", "Species")
+  n <- env$M11SetContext("all", 0.9, 0.1)
+  expect_true(as.integer(n["resistance"]) > 0)
+  expect_true(file.exists("ctx_resistance_potential.csv"))
+  res <- env$.m11_get("res")
+  expect_true(all(res$resistance >= 0 & res$resistance <= 1))          # every score is a share
+  k <- env$M11CompareResistance("Group")
+  expect_equal(as.integer(k["features"]), nrow(res$resistance))
+  expect_true(file.exists("ctx_resistance_tests.csv"))
+  tab <- env$M11GetResistanceTable()
+  expect_equal(nrow(tab), nrow(res$resistance))
+  expect_true(all(c("determinant", "database", "class") %in% names(tab)))
+  expect_true(all(nzchar(tab$class)))
+  expect_true(all(tab$database %in% c("MUSTARD", "ResFinder", "ResFinderFG")))
+  expect_equal(env$M11PlotResistance("fig_rz", "png", 72, 6), "OK")
+  expect_true(file.exists("fig_rz.png"))
+})
+
+test_that("the resistance table is refused until the context is set", {
+  skip_if_not(has.lib(), "the ctx reference library is not installed")
+  owd <- setwd(new.dir()); on.exit(setwd(owd))
+  dir <- new.dir()
+  f <- write.table.file(dir, gut.taxa)
+  env$M11ReadAbundance(f$ab, "ab.txt", f$meta, "meta.txt")
+  env$M11MatchCatalogue("hs_10_4_gut", "Species")
+  expect_error(env$M11CompareResistance("Group"), "context settings")
+  env$M11SetContext("all", 0.9, 0.1)
+  expect_error(env$M11GetResistanceTable(), "Run this analysis first")
 })
 
 test_that("the carriers of a module are its own, and an unscored module is refused", {
