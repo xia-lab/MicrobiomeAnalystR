@@ -1153,6 +1153,19 @@ checkfac = function(fac) {
   return(list(fac=fac, nrgrp=nrgrp))
 }
 
+# Text to numbers. A number written with thousands separators ("1,522", as Excel exports a formatted cell)
+# is that number, not a missing value; any other text is NA, as with as.numeric.
+.text.to.number <- function(x){
+  if(is.factor(x)){
+    x <- as.character(x);
+  }
+  if(is.character(x)){
+    inx <- grepl("^\\s*[+-]?[1-9][0-9]{0,2}(,[0-9]{3})+(\\.[0-9]+)?\\s*$", x);
+    x[inx] <- gsub(",", "", x[inx], fixed=TRUE);
+  }
+  return(as.numeric(x));
+}
+
 # obtain a numeric matrix, exclude comments if any
 .to.numeric.mat <- function(dat1){
   # now remove all comments in dat1
@@ -1167,7 +1180,7 @@ checkfac = function(fac) {
   }
   dimensions <- dim(dat1)
   col.nms <- colnames(dat1)
-  dat1 <- sapply(dat1, as.numeric);
+  dat1 <- sapply(dat1, .text.to.number);
   dat1 <- matrix(data=dat1, ncol=dimensions[2], nrow=dimensions[1])
   rownames(dat1) <- row.nms;
   colnames(dat1) <- col.nms;
