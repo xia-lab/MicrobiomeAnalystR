@@ -7,7 +7,7 @@ env$.get.mb.lib.path <- function(f) file.path(lib.dir, f)
 
 new.dir <- function(){ d <- tempfile(); dir.create(d, recursive = TRUE); d }
 
-has.lib <- function(site = "hs_10_4_gut") file.exists(file.path(lib.dir, "ctx", site, "manifest.json"))
+has.lib <- function(site = "hs_10_4_gut") file.exists(file.path(lib.dir, "ctx", site, "summary.json"))
 
 # An abundance table written to a temporary folder, as the upload would leave it.
 write.table.file <- function(dir, taxa, samples = 6, meta = TRUE){

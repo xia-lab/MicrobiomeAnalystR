@@ -1,6 +1,6 @@
 Package: MicrobiomeAnalystR
 Title: MicrobiomeAnalystR - A comprehensive R package for statistical, visual, and functional analysis of the microbiome.
-Version: 2.0.4
+Version: 2.0.5
 Authors@R: c(person("Jianguo", "Xia", email = "jeff.xia@mcgill.ca", role = "aut"), person("Yao", "Lu", email = "yao.lu@mail.mcgill.ca", role=c("aut", "cre")), person("Zhiqiang", "Pang", email = "zhiqiang.pang@mail.mcgill.ca", role=c("aut")), person("Guangyan", "Zhou", email = "guangyan.zhou@mail.mcgill.ca", role=c("aut")), person("Jasmine", "Chong", email = "jasmine.chong@mail.mcgill.ca", role=c("aut")), person("Peng", "Liu", email = "peng.liu@mail.mcgill.ca", role=c("aut")))
 Author: Jianguo Xia [aut], Yao Lu[aut, cre], Guangyan Zhou[aut],Zhiqiang Pang[aut], Jasmine Chong [aut], Peng Liu [aut]
 Maintainer: Yao Lu <yao.lu@mail.mcgill.ca>

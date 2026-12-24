@@ -3,11 +3,12 @@
 ## Context-Aware Functional Analysis (standalone module): a taxonomic abundance table read against a curated
 ## reference catalogue of the body site the samples came from. Called from ctx/CtxBean.java (pages Secure/ctx/*.xhtml).
 ##
-## The catalogues ship in resources/libs/ctx, one folder each (hs_10_4_gut, hs_8_4_oral, hs_2_9_skin and whatever is
-## added later). Each holds the catalogue's species (context_species.tsv), its map to NCBI taxonomy
-## (msp_to_ncbi.tsv), the completeness of every KEGG module in every genome (metabolic_completeness_all.parquet and
-## _core.parquet), the CAZy families each genome carries (cazy_family_carriage.tsv) and the module names
-## (module_names.tsv). A folder is a catalogue if it holds a manifest.json, so new catalogues need no code change.
+## The catalogues ship in resources/libs/ctx, one folder each (hs_10_4_gut, hs_8_4_oral, hs_2_9_skin, the seven
+## animal catalogues and whatever is added later). Each holds the catalogue's species (context_species.tsv), its map
+## to NCBI taxonomy (crosswalk/msp_to_ncbi.tsv), the completeness of every KEGG module in every genome
+## (metabolic_completeness_all.parquet and _core.parquet), the CAZy families each genome carries
+## (cazy_family_carriage.tsv) and the module names (module_names.tsv). A folder is a catalogue if it holds a
+## summary.json, so new catalogues need no code change.
 ##
 ## What is computed: the uploaded taxa are matched to the catalogue's genomes (MSPs), and a genome counts as a
 ## carrier of a module when its completeness reaches the cutoff. A taxon's carrier share is the share of its genomes
@@ -22,8 +23,12 @@
 ## rounded only in the tables built for display.
 ###################################################
 
-# The display name of a catalogue folder; a folder not named here is titled from its own key.
-.m11_names <- c(hs_10_4_gut = "Human gut", hs_8_4_oral = "Human oral", hs_2_9_skin = "Human skin");
+# The display name of a catalogue folder, in the order the menu offers them: the human body sites first, then the
+# animal hosts. A folder not named here is titled from its own key and listed last.
+.m11_names <- c(hs_10_4_gut = "Human gut", hs_8_4_oral = "Human oral", hs_2_9_skin = "Human skin",
+                mm_5_0_gut = "Mouse gut", rn_5_9_gut = "Rat gut", ssc_9_3_gut = "Pig gut",
+                clf_1_0_gut = "Dog gut", fc_1_3_gut = "Cat gut", oc_5_7_gut = "Rabbit gut",
+                gg_13_6_caecal = "Chicken caecum");
 
 .m11_lib <- function(){
   dir <- Sys.getenv("CTX_LIB_DIR", "");
@@ -33,7 +38,7 @@
 
 .m11_site_dir <- function(site){
   dir <- file.path(.m11_lib(), site);
-  if(!nzchar(site) || !file.exists(file.path(dir, "manifest.json"))){
+  if(!nzchar(site) || !file.exists(file.path(dir, "summary.json"))){
     stop("That reference catalogue is not available on this server (", site, ").", call. = FALSE);
   }
   dir;
@@ -88,7 +93,7 @@
 M11ListCatalogues <- function(){
   lib <- .m11_lib();
   keys <- if(dir.exists(lib)) sort(list.dirs(lib, full.names = FALSE, recursive = FALSE)) else character(0);
-  keys <- keys[file.exists(file.path(lib, keys, "manifest.json"))];
+  keys <- keys[file.exists(file.path(lib, keys, "summary.json"))];
   if(!length(keys)) stop("No reference catalogue is installed on this server.", call. = FALSE);
   n <- vapply(keys, function(k){
     x <- tryCatch(.m11_read_tsv(file.path(lib, k, "context_species.tsv")), error = function(e) NULL);
@@ -98,7 +103,9 @@ M11ListCatalogues <- function(){
     x <- tryCatch(.m11_read_tsv(file.path(lib, k, "module_names.tsv")), error = function(e) NULL);
     if(is.null(x)) 0L else nrow(x);
   }, 0L);
-  ord <- order(-n);   # the largest catalogue first, so the most likely choice leads the menu
+  # The menu follows the host order of .m11_names, humans first; a catalogue not named there is listed last, by size.
+  rank <- match(keys, names(.m11_names), nomatch = length(.m11_names) + 1L);
+  ord <- order(rank, -n);
   data.frame(key = keys[ord], name = vapply(keys[ord], .m11_site_name, ""),
              species = format(n[ord], big.mark = ",", trim = TRUE),
              modules = as.character(m[ord]), stringsAsFactors = FALSE, row.names = NULL);
@@ -193,7 +200,7 @@ M11ReadAbundance <- function(file, file.name, meta = "", meta.name = ""){
 .m11_index <- function(site){
   dir <- .m11_site_dir(site);
   sp <- .m11_read_tsv(file.path(dir, "context_species.tsv"));
-  mp <- .m11_read_tsv(file.path(dir, "msp_to_ncbi.tsv"));
+  mp <- .m11_read_tsv(file.path(dir, "crosswalk", "msp_to_ncbi.tsv"));
   msp <- sp$msp_name;
   nc <- mp[match(msp, mp$msp), , drop = FALSE];
   species <- c(sp$species, nc$ncbi_species_name);
