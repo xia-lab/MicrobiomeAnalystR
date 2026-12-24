@@ -318,6 +318,115 @@ M12GetTaxonProfile <- function(taxon, side = "needs"){
   out;
 }
 
+# ---------------------------------------------------------------- one pair, read from their two GEMs
+
+# The GEM id of a labelled taxon, as the menus of the pair page give it.
+.m12_gem_of <- function(taxon){
+  used <- .m12_get("res")$used;
+  i <- match(taxon, .m12_label(used$Taxon));
+  if(is.na(i)) stop("Unknown taxon: ", taxon, ".", call. = FALSE);
+  used$GEM_ID[i];
+}
+
+# What the two GEMs need, make and can move across the membrane, for one pair.
+.m12_pair_sets <- function(a, b){
+  res <- .m12_get("res");
+  ids <- .m12_sql_in(c(.m12_gem_of(a), .m12_gem_of(b)));
+  pick <- function(db, sql) unique(.m12_query(db, sql));
+  sub <- res$subsys;
+  list(seed = pick("seeds.duckdb", sprintf("SELECT id, seed AS met FROM seed_%s_gaint WHERE id IN (%s)", sub, ids)),
+       node = pick("seeds.duckdb", sprintf("SELECT id, node AS met FROM node_%s_gaint WHERE id IN (%s)", sub, ids)),
+       exp = pick("tax2trans.duckdb", sprintf("SELECT id, met FROM export WHERE id IN (%s) AND freq > %s",
+                                              ids, .m12_export_freq)),
+       imp = pick("tax2trans.duckdb", sprintf("SELECT id, met FROM import WHERE id IN (%s)", ids)));
+}
+
+#' The two taxa of a pair, as MicrobiomeNet scores them against each other
+#' @return Named vector: a, b, comp.a, comp.b, sup.a, sup.b, dist, bg.comp, bg.compl, pair
+M12SetPair <- function(a, b){
+  if(identical(a, b)) stop("Choose two different taxa.", call. = FALSE);
+  res <- .m12_get("res");
+  ga <- .m12_gem_of(a); gb <- .m12_gem_of(b);
+  one <- function(m, i, j) if(is.null(m) || is.na(m[i, j])) NA_real_ else m[i, j];
+  set <- .m12_get();
+  set$pair <- list(a = a, b = b,
+                   comp.a = one(res$comp, ga, gb),     # competition of b on a
+                   comp.b = one(res$comp, gb, ga),
+                   sup.a = one(res$compl, ga, gb),     # what b can supply to a
+                   sup.b = one(res$compl, gb, ga),
+                   sets = .m12_pair_sets(a, b), ga = ga, gb = gb);
+  .m12_put(set);
+  # res$pairs keeps the taxon names as uploaded; the menus give them labelled, so match on the labels.
+  la <- .m12_label(res$pairs$Taxon_A); lb <- .m12_label(res$pairs$Taxon_B);
+  d <- res$pairs[(la == a & lb == b) | (la == b & lb == a), , drop = FALSE];
+  ex <- M12GetPairExchange("both"); shared <- M12GetPairShared();
+  utils::write.csv(ex, "m12_pair_metabolites.csv", row.names = FALSE, na = "");
+  utils::write.csv(shared, "m12_pair_shared_nutrients.csv", row.names = FALSE, na = "");
+  c(a = a, b = b,
+    comp.a = .m12_num(set$pair$comp.a), comp.b = .m12_num(set$pair$comp.b),
+    sup.a = .m12_num(set$pair$sup.a), sup.b = .m12_num(set$pair$sup.b),
+    dist = if(nrow(d)) .m12_num(d$Metabolic_Distance[1]) else "",
+    bg.comp = .m12_num(unname(res$bg["competition"])), bg.compl = .m12_num(unname(res$bg["complementarity"])),
+    shared = as.character(nrow(shared)),
+    gives.a = as.character(sum(ex$Direction == paste(b, "\u2192", a))),
+    gives.b = as.character(sum(ex$Direction == paste(a, "\u2192", b))));
+}
+
+.m12_pair <- function(){
+  p <- .m12_get()$pair;
+  if(is.null(p)) stop("Choose two taxa first.", call. = FALSE);
+  p;
+}
+
+#' The metabolites one of the pair can hand to the other. side: "a" (b feeds a), "b" (a feeds b) or "both"
+M12GetPairExchange <- function(side = "both"){
+  p <- .m12_pair(); st <- p$sets;
+  key <- function(x) paste(x$id, x$met, sep = "\t");
+  one <- function(donor, recipient, dn, rn){
+    give <- st$node[st$node$id == donor & !key(st$node) %in% key(st$seed[st$seed$id == donor, ]) &
+                      key(st$node) %in% key(st$exp), "met"];
+    need <- st$seed[st$seed$id == recipient, "met"];
+    met <- intersect(give, need);
+    if(!length(met)) return(NULL);
+    data.frame(Direction = paste(dn, "\u2192", rn), Metabolite = .m12_met_names(met), Metabolite_ID = met,
+               Recipient_Imports = ifelse(paste(recipient, met, sep = "\t") %in% key(st$imp), "yes", "not modelled"),
+               stringsAsFactors = FALSE);
+  }
+  out <- NULL;
+  if(side %in% c("a", "both")) out <- rbind(out, one(p$gb, p$ga, p$b, p$a));
+  if(side %in% c("b", "both")) out <- rbind(out, one(p$ga, p$gb, p$a, p$b));
+  if(is.null(out)) return(data.frame(Direction = character(0), Metabolite = character(0),
+                                     Metabolite_ID = character(0), Recipient_Imports = character(0)));
+  out[order(out$Direction, out$Metabolite), , drop = FALSE];
+}
+
+#' The nutrients both taxa need: what the competition index rests on
+M12GetPairShared <- function(){
+  p <- .m12_pair(); st <- p$sets;
+  met <- intersect(st$seed$met[st$seed$id == p$ga], st$seed$met[st$seed$id == p$gb]);
+  if(!length(met)) return(data.frame(Metabolite = character(0), Metabolite_ID = character(0),
+                                     Made_By = character(0)));
+  made <- function(g) paste(g, met, sep = "\t") %in% paste(st$node$id, st$node$met, sep = "\t");
+  ma <- made(p$ga); mb <- made(p$gb);
+  out <- data.frame(Metabolite = .m12_met_names(met), Metabolite_ID = met,
+                    Made_By = ifelse(ma & mb, "both", ifelse(ma, p$a, ifelse(mb, p$b, "neither"))),
+                    stringsAsFactors = FALSE);
+  out[order(out$Metabolite), , drop = FALSE];
+}
+
+#' The exchange table of the pair, for the page
+M12GetPairExchangeTable <- function(){
+  x <- M12GetPairExchange("both");
+  data.frame(direction = x$Direction, met = x$Metabolite, id = x$Metabolite_ID,
+             transport = x$Recipient_Imports, stringsAsFactors = FALSE);
+}
+
+#' The shared-nutrient table of the pair, for the page
+M12GetPairSharedTable <- function(){
+  x <- M12GetPairShared();
+  data.frame(met = x$Metabolite, id = x$Metabolite_ID, made = x$Made_By, stringsAsFactors = FALSE);
+}
+
 #' Pathway coverage: share of each subsystem's reactions found in the GEMs of each taxon
 M12ComputePathways <- function(){
   set <- .m12_get(); used <- .m12_get("res")$used;

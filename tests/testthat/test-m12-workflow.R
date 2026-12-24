@@ -48,3 +48,39 @@ test_that("a list runs through and the metabolites agree with the complementarit
   expect_error(env$M12ComputeScores(""), "abundance table")
   expect_true(all(as.numeric(env$M12GetMetabolites()$makers) >= 1))
 })
+
+test_that("a pair is read from its two GEMs, and agrees with the pair indices and the exchange table", {
+  skip_if_not(requireNamespace("duckdb", quietly = TRUE)); skip_if_not(nzchar(env$.m12_dirs()$db))
+  owd <- setwd(tempdir()); on.exit(setwd(owd))
+  writeLines(c("Bacteroides thetaiotaomicron", "Escherichia coli", "Faecalibacterium prausnitzii"), "pl.txt")
+  env$M12ReadTaxaList("pl.txt"); env$M12MatchGems(); env$M12SetInteractions(30, "all")
+  tx <- env$M12GetTaxa()
+  p <- env$M12SetPair(tx[1], tx[2])
+  expect_equal(unname(p[c("a", "b")]), c(tx[1], tx[2]))
+  expect_true(all(nzchar(p[c("comp.a", "comp.b", "sup.a", "sup.b", "bg.comp", "bg.compl")])))
+
+  # the pair page and the whole-community exchange table must tell the same story
+  ex <- env$M12GetPairExchange("both"); whole <- env$.m12_get("exchange")
+  one <- function(d, r) sort(unique(whole$Metabolite_ID[whole$Donor == d & whole$Recipient == r]))
+  expect_equal(sort(unique(ex$Metabolite_ID[ex$Direction == paste(tx[2], "\u2192", tx[1])])), one(tx[2], tx[1]))
+  expect_equal(sort(unique(ex$Metabolite_ID[ex$Direction == paste(tx[1], "\u2192", tx[2])])), one(tx[1], tx[2]))
+  expect_equal(as.integer(p["gives.a"]), length(one(tx[2], tx[1])))
+
+  # what both need is in both seed sets, and a metabolite handed over is not already made by the recipient
+  sh <- env$M12GetPairShared()
+  st <- env$.m12_get()$pair$sets
+  expect_true(all(sh$Metabolite_ID %in% st$seed$met[st$seed$id == env$.m12_get()$pair$ga]))
+  expect_true(all(sh$Metabolite_ID %in% st$seed$met[st$seed$id == env$.m12_get()$pair$gb]))
+  expect_true(all(sh$Made_By %in% c("both", "neither", tx[1], tx[2])))
+
+  # the pair is symmetric: swapping the two swaps every directional number
+  q <- env$M12SetPair(tx[2], tx[1])
+  expect_equal(unname(q["comp.a"]), unname(p["comp.b"]))
+  expect_equal(unname(q["sup.a"]), unname(p["sup.b"]))
+  expect_equal(unname(q["gives.a"]), unname(p["gives.b"]))
+  expect_equal(unname(q["shared"]), unname(p["shared"]))
+
+  expect_error(env$M12SetPair(tx[1], tx[1]), "two different")
+  expect_error(env$M12SetPair("No such taxon", tx[1]), "Unknown taxon")
+  expect_true(all(file.exists("m12_pair_metabolites.csv", "m12_pair_shared_nutrients.csv")))
+})
