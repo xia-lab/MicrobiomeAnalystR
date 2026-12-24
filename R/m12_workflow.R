@@ -505,3 +505,40 @@ M12GetEvidence <- function(){
   out$pos <- as.character(out$pos); out$neg <- as.character(out$neg);
   out;
 }
+
+
+## ---- The GEM view: one model drawn on the reference metabolic map -----------------------------------------
+## The map (resources/data/gem/gem_map.json) is MicrobiomeNet's curated layout: 1,731 placed reactions over 93
+## subsystems. Here we only say which of them a chosen taxon's GEM carries, so the browser can draw the rest.
+
+#' Reactions of one taxon's GEM, as drawn on the reference map
+#' @param taxon a taxon as the menus label it
+#' @export
+M12SetModel <- function(taxon){
+  res <- .m12_get("res");
+  gid <- .m12_gem_of(taxon);
+  rxn <- .m12_query("tax2rxn.duckdb",
+                    sprintf("SELECT DISTINCT rxn FROM tax2rxn WHERE id = '%s'", gid))$rxn;
+  if(!length(rxn)) stop("No reactions are stored for this GEM.", call. = FALSE);
+  path <- .m12_query("tax2rxn.duckdb",
+                     sprintf("SELECT subsystem, max(coverage) AS coverage FROM tax2path WHERE id = '%s' GROUP BY subsystem", gid));
+  cov <- stats::setNames(as.numeric(path$coverage), path$subsystem);
+  set <- .m12_get(); set$model <- list(taxon = taxon, gem = gid, rxn = rxn, cov = cov); .m12_put(set);
+  out <- list(taxon = .m12_label(taxon), gem = gid, rxn = sort(rxn),
+              cov = as.list(round(cov[order(names(cov))], 4)));
+  writeLines(jsonlite::toJSON(out, auto_unbox = TRUE, digits = 6), "gem_model.json");
+  utils::write.csv(data.frame(Reaction = sort(rxn), stringsAsFactors = FALSE),
+                   "gem_model_reactions.csv", row.names = FALSE);
+  c(taxon = .m12_label(taxon), gem = gid, reactions = length(rxn),
+    subsystems = sum(cov > 0), file = "gem_model.json");
+}
+
+#' The subsystems of the chosen GEM, most complete first
+#' @export
+M12GetModelTable <- function(){
+  m <- .m12_get()$model;
+  if(is.null(m)) stop("Choose a taxon first.", call. = FALSE);
+  cov <- m$cov[order(-m$cov)];
+  data.frame(subsystem = names(cov), coverage = sprintf("%.0f%%", 100 * cov),
+             stringsAsFactors = FALSE);
+}

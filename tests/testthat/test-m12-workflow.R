@@ -7,6 +7,8 @@ suppressMessages({
 })
 env$fast.write <- function(x, file, row.names = TRUE) utils::write.csv(x, file, row.names = row.names)
 syn.file <- normalizePath(testthat::test_path("../../../../libs"), mustWork = FALSE)
+# resolved here, while the working directory is still the package: the tests below run in a temp directory
+gem.map.file <- normalizePath(testthat::test_path("../../../../data/gem/gem_map.json"), mustWork = FALSE)
 env$.get.mb.lib.path <- function(f) file.path(syn.file, f)
 
 test_that("names are read at the chosen rank", {
@@ -83,4 +85,40 @@ test_that("a pair is read from its two GEMs, and agrees with the pair indices an
   expect_error(env$M12SetPair(tx[1], tx[1]), "two different")
   expect_error(env$M12SetPair("No such taxon", tx[1]), "Unknown taxon")
   expect_true(all(file.exists("m12_pair_metabolites.csv", "m12_pair_shared_nutrients.csv")))
+})
+
+test_that("one GEM is read onto the reference map, and the map file agrees with it", {
+  skip_if_not(requireNamespace("duckdb", quietly = TRUE)); skip_if_not(nzchar(env$.m12_dirs()$db))
+  owd <- setwd(tempdir()); on.exit(setwd(owd))
+  writeLines(c("Bacteroides thetaiotaomicron", "Escherichia coli", "Faecalibacterium prausnitzii"), "ml.txt")
+  env$M12ReadTaxaList("ml.txt"); env$M12MatchGems(); env$M12SetInteractions(30, "all")
+  tx <- env$M12GetTaxa()
+  m <- env$M12SetModel(tx[1])
+  expect_equal(unname(m["file"]), "gem_model.json")
+  expect_gt(as.integer(m["reactions"]), 100)
+  expect_gt(as.integer(m["subsystems"]), 10)
+
+  j <- jsonlite::fromJSON("gem_model.json")
+  expect_setequal(names(j), c("taxon", "gem", "rxn", "cov"))
+  expect_false(any(duplicated(j$rxn)))
+  expect_equal(length(j$rxn), as.integer(m["reactions"]))
+  expect_true(all(unlist(j$cov) >= 0 & unlist(j$cov) <= 1))
+
+  # the browser draws the reactions this GEM shares with the shipped map, so the two must overlap
+  skip_if_not(file.exists(gem.map.file))
+  map <- jsonlite::fromJSON(gem.map.file)
+  expect_true(sum(map$rxns$i %in% j$rxn) > 300)
+  expect_true(all(nzchar(map$groups$name)))
+  # every placed reaction names a subsystem of the palette, or the view has nothing to colour it with
+  expect_true(all(map$rxns$g >= 0 & map$rxns$g < nrow(map$groups)))
+
+  tab <- env$M12GetModelTable()
+  expect_setequal(names(tab), c("subsystem", "coverage"))
+  expect_true(all(grepl("%$", tab$coverage)))
+  expect_true(file.exists("gem_model_reactions.csv"))
+
+  # a different taxon gives a different model
+  n <- env$M12SetModel(tx[2])
+  expect_false(identical(unname(n["gem"]), unname(m["gem"])))
+  expect_error(env$M12SetModel("No such taxon"), "Unknown taxon")
 })
