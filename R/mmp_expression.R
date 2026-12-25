@@ -321,6 +321,7 @@ MMPNormalizeProteome <- function(mbSetObj = NA, method = "median", autoScale = F
                     St.Error = fit$stdev.unscaled[, "effect"] * sqrt(fit$s2.post),
                     P_value = fit$p.value[, "effect"], row.names = rownames(y));
   res$FDR <- stats::p.adjust(res$P_value, "fdr");
+  res$df <- rep_len(fit$df.total, nrow(res));
   res$n.comp <- n1[tested];
   if(disc) res$n.ref <- n0[tested] else names(res)[1] <- "Coefficient";
   res <- res[is.finite(res$P_value), , drop = FALSE];
@@ -468,6 +469,9 @@ MMPExprIntegrity <- function(mbSetObj = NA){
              met_undetected = pct(is.na(met) | met <= 0));
   }
   ref <- .mmp_reference(mbSetObj, md);
+  sw <- .mmp_sample_pairs(mbSetObj, md);
+  out <- c(out, swap_own_best = paste0(round(100 * sw$own.best), "%"), swap_informative = as.character(sw$informative),
+           swap_pairs = nrow(sw$pairs), ref_reliable = as.character(ref$reliable), ref_steady = ref$steady);
   c(out, ref_hk_found = paste0(ref$n.hk, " of ", length(.mmp_ref_housekeeping)), ref_ribo_found = paste0(ref$n.ribo, " of ", length(.mmp_ref_ribosomal)),
     ref_samples = sum(is.finite(ref$table$Housekeeping_offset)),
     ref_hk_offset = if(any(is.finite(ref$table$Housekeeping_offset))) {
@@ -510,10 +514,23 @@ MMPExprIntegrity <- function(mbSetObj = NA){
     list(v = v, n = n, found = length(ids));
   }
   hk <- med(.mmp_ref_housekeeping, .mmp_ref_min[["hk"]]); rb <- med(.mmp_ref_ribosomal, .mmp_ref_min[["ribo"]]);
+  # a reference needs genes seen in most samples: in a metaproteome the housekeeping proteins are often below detection
+  ids <- intersect(.mmp_ref_housekeeping, rownames(r));
+  steady <- sum(rowMeans(is.finite(r[ids, , drop = FALSE])) >= 0.5);
   tab <- data.frame(Sample = smp, Housekeeping_genes = hk$n, Housekeeping_offset = round(hk$v, 3),
                     Ribosomal_genes = rb$n, Ribosomal_offset = round(rb$v, 3), Growth_index = round(rb$v - hk$v, 3),
                     check.names = FALSE, stringsAsFactors = FALSE);
-  list(table = tab, n.hk = hk$found, n.ribo = rb$found);
+  list(table = tab, n.hk = hk$found, n.ribo = rb$found, steady = steady, reliable = steady >= .mmp_ref_steady);
+}
+.mmp_ref_steady <- 8L;   # housekeeping genes with a ratio in at least half of the samples
+
+# largest difference between the groups of one column in the housekeeping level, NA when it cannot be measured
+.mmp_ref_diff <- function(tab, g){
+  ok <- is.finite(tab$Housekeeping_offset) & !is.na(g);
+  tb <- table(g[ok]); lv <- names(tb)[tb >= 3];
+  if(length(lv) < 2) return(NA_real_);
+  m <- tapply(tab$Housekeeping_offset[ok & g %in% lv], g[ok & g %in% lv], stats::median);
+  max(m, na.rm = TRUE) - min(m, na.rm = TRUE);
 }
 
 #' The housekeeping reference of every sample (mmp_reference_check.csv)
@@ -531,7 +548,7 @@ MMPExprReferenceByFactor <- function(mbSetObj = NA){
   mbSetObj <- .get.mbSetObj(mbSetObj);
   .mmp_expr_need(mbSetObj);
   md <- .mmp_expr_meta(mbSetObj);
-  tab <- .mmp_reference(mbSetObj, md)$table;
+  ref <- .mmp_reference(mbSetObj, md); tab <- ref$table;
   fac <- tryCatch(MMPExprFactors(mbSetObj), error = function(e) character());
   rows <- lapply(fac, function(f){
     g <- md[[f]]; ok <- is.finite(tab$Housekeeping_offset) & !is.na(g);
@@ -542,7 +559,7 @@ MMPExprReferenceByFactor <- function(mbSetObj = NA){
     m <- m[lv];
     p <- tryCatch(stats::kruskal.test(tab$Housekeeping_offset[ok], factor(g[ok]))$p.value, error = function(e) NA_real_);
     d <- max(m) - min(m);
-    verdict <- if(is.finite(p) && p < 0.05 && d >= 0.25) "disagree" else "agree";
+    verdict <- if(!ref$reliable) "too few genes" else if(is.finite(p) && p < 0.05 && d >= 0.25) "disagree" else "agree";
     data.frame(Factor = f, Groups = paste(paste0(lv, " ", sprintf("%+.2f", m)), collapse = "; "),
                Difference = sprintf("%.2f", d), P_value = if(is.finite(p)) signif(p, 2) else NA, Verdict = verdict,
                stringsAsFactors = FALSE);
@@ -551,6 +568,85 @@ MMPExprReferenceByFactor <- function(mbSetObj = NA){
   if(is.null(rows)) rows <- data.frame(Factor = character(), Groups = character(), Difference = character(),
                                        P_value = numeric(), Verdict = character(), stringsAsFactors = FALSE);
   rows;
+}
+
+######################### swapped labels and sequencing depth #########################
+
+# Do a sample's expression and metagenome belong together? Each KO is centred across samples, so what is compared is how a
+# sample differs from the others, then expression is correlated with every metagenome. A pair is flagged when each sample's
+# expression matches the other's metagenome better than its own: swapped labels, or two nearly identical samples. The check
+# is withheld when fewer than half the samples match their own metagenome best: the tables then carry too little
+# sample-specific signal (often a sparse metaproteome) and would flag pairs at random.
+.mmp_sample_pairs <- function(mbSetObj, md = .mmp_expr_meta(mbSetObj)){
+  smp <- rownames(md);
+  e <- mbSetObj$dataSet$data.orig[, smp, drop = FALSE]; g <- mbSetObj$dataSet$mmp.gene[, smp, drop = FALSE];
+  k <- intersect(rownames(e), rownames(g)); e <- e[k, , drop = FALSE]; g <- g[k, , drop = FALSE];
+  normalized <- .is.normalized.input(mbSetObj);
+  lg <- function(m, logged){
+    if(logged){ m[is.na(m)] <- min(m, na.rm = TRUE); }
+    else{ m[is.na(m) | m < 0] <- 0; m <- sweep(m, 2, pmax(colSums(m), 1e-12), "/"); m <- log2(m + min(m[m > 0]) / 2); }
+    m - rowMeans(m);
+  }
+  keep <- rowMeans(!is.na(e) & (normalized | e > 0)) >= 0.5 & rowMeans(g > 0) >= 0.5;
+  empty <- list(own.best = NA_real_, informative = FALSE, pairs = data.frame(Kind = character(), Samples = character(),
+                Detail = character(), stringsAsFactors = FALSE));
+  if(sum(keep) < 20) return(empty);
+  C <- suppressWarnings(stats::cor(lg(e[keep, , drop = FALSE], normalized), lg(g[keep, , drop = FALSE], FALSE)));
+  if(anyNA(C)) return(empty);
+  n <- nrow(C); o <- diag(C);
+  own.best <- mean(apply(C, 1, which.max) == seq_len(n));
+  M <- (C > matrix(o, n, n)) & (t(C) > matrix(o, n, n, byrow = TRUE)); M[lower.tri(M, diag = TRUE)] <- FALSE;
+  w <- which(M, arr.ind = TRUE);
+  # a pair whose two samples are in no other flagged pair may be a swap; a sample in several pairs is one that matches
+  # other metagenomes better than its own (a poor or mixed-up sample, or one of a set of near-identical samples)
+  hits <- table(factor(smp[c(w[, 1], w[, 2])], levels = smp));
+  clean <- hits[smp[w[, 1]]] == 1 & hits[smp[w[, 2]]] == 1;
+  f3 <- function(x) sprintf("%.2f", x);
+  out <- data.frame(Kind = character(), Samples = character(), Detail = character(), stringsAsFactors = FALSE);
+  if(any(clean)) out <- rbind(out, data.frame(Kind = "possible swap", Samples = paste(smp[w[clean, 1]], "and", smp[w[clean, 2]]),
+      Detail = paste0("own pairs r = ", f3(o[w[clean, 1]]), " and ", f3(o[w[clean, 2]]), "; crossed r = ", f3(C[w[clean, , drop = FALSE]]),
+                      " and ", f3(t(C)[w[clean, , drop = FALSE]])), stringsAsFactors = FALSE));
+  many <- names(hits)[hits > 1];
+  for(x in many){
+    i <- match(x, smp); others <- setdiff(smp[C[i, ] > o[i]], x);
+    out <- rbind(out, data.frame(Kind = "poor match", Samples = x, Detail = paste0("its expression matches ", length(others),
+        " other metagenomes better than its own (r = ", f3(o[i]), "), e.g. ", paste(utils::head(others, 3), collapse = ", ")), stringsAsFactors = FALSE));
+  }
+  list(own.best = own.best, informative = own.best >= 0.5, pairs = if(own.best >= 0.5) out else empty$pairs);
+}
+
+#' Sample pairs whose labels may be swapped
+MMPExprSwapPairs <- function(mbSetObj = NA){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  .mmp_expr_need(mbSetObj);
+  .mmp_sample_pairs(mbSetObj)$pairs;
+}
+
+#' For each grouping column: does the depth of each layer (total of the uploaded values) differ between groups?
+#' Ratios use shares, so depth does not enter them directly, but a shallower group detects fewer genes and transcripts.
+MMPExprDepthByFactor <- function(mbSetObj = NA){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  .mmp_expr_need(mbSetObj);
+  md <- .mmp_expr_meta(mbSetObj); smp <- rownames(md);
+  empty <- data.frame(Factor = character(), Layer = character(), Groups = character(), Ratio = character(), P_value = numeric(),
+                      Verdict = character(), stringsAsFactors = FALSE);
+  layers <- list(Metagenome = colSums(mbSetObj$dataSet$mmp.gene[, smp, drop = FALSE]));
+  if(!.is.normalized.input(mbSetObj)) layers[[.mmp_mic_label(mbSetObj)]] <- colSums(mbSetObj$dataSet$data.orig[, smp, drop = FALSE], na.rm = TRUE);
+  fac <- tryCatch(MMPExprFactors(mbSetObj), error = function(e) character());
+  fmt <- function(x) formatC(x, format = "g", digits = 3);
+  rows <- list();
+  for(f in fac) for(L in names(layers)){
+    g <- md[[f]]; tb <- table(g); lv <- names(tb)[tb >= 3]; ok <- g %in% lv & layers[[L]] > 0;
+    if(length(lv) < 2) next;
+    m <- tapply(layers[[L]][ok], g[ok], stats::median)[lv];
+    p <- tryCatch(stats::kruskal.test(log10(layers[[L]][ok]), factor(g[ok]))$p.value, error = function(e) NA_real_);
+    r <- max(m) / min(m);
+    rows[[length(rows) + 1]] <- data.frame(Factor = f, Layer = L, Groups = paste(paste(lv, fmt(m)), collapse = "; "),
+                                           Ratio = sprintf("%.1f", r), P_value = if(is.finite(p)) signif(p, 2) else NA,
+                                           Verdict = if(is.finite(p) && p < 0.05 && r >= 1.5) "differs" else "similar", stringsAsFactors = FALSE);
+  }
+  if(!length(rows)) return(empty);
+  do.call(rbind, rows);
 }
 
 #' Discrete metadata columns with two or more groups of at least three matched samples
@@ -613,6 +709,14 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
   }
   gfit <- part(r$gene); efit <- part(r$expr);
   cls <- .mmp_expr_class(gfit$Log2FC, gfit$FDR, fit$Log2FC, fit$FDR, efit$Log2FC, efit$FDR, plvl);
+  # robust to a global shift: still significant if every ratio of the first group moved by delta, the size of a shift the
+  # median-KO centring cannot rule out (at least 0.25 log2, or the housekeeping difference of this grouping when larger)
+  rv <- tryCatch(MMPExprReferenceByFactor(mbSetObj), error = function(e) NULL);
+  rd <- if(!is.null(rv) && any(rv$Factor == var & rv$Verdict == "disagree")) as.numeric(rv$Difference[rv$Factor == var][1]) else NA_real_;
+  delta <- max(0.25, if(is.finite(rd)) rd else 0);
+  t.shift <- (abs(fit$Log2FC) - delta) / fit$St.Error;
+  q.shift <- stats::p.adjust(ifelse(t.shift > 0, 2 * stats::pt(-t.shift, fit$df), 1), "fdr");
+  robust <- ifelse(fit$FDR < plvl, ifelse(q.shift < plvl, "yes", "no"), "");
   prev <- .mmp_expr_prevalence(r, g, comp, ref, plvl);
   mean.in <- function(m, grp) rowMeans(m[kos, g == grp, drop = FALSE], na.rm = TRUE);
   res <- data.frame(KO = kos, Name = .mmp_ko_names(kos),
@@ -622,7 +726,7 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
                     Log2FC = fit$Log2FC, St.Error = fit$St.Error, P_value = fit$P_value, FDR = fit$FDR,
                     n.comp = fit$n.comp, n.ref = fit$n.ref, expr.without.gene = r$expr.without.gene[kos],
                     gene.Log2FC = gfit$Log2FC, gene.FDR = gfit$FDR, expr.Log2FC = efit$Log2FC, expr.FDR = efit$FDR,
-                    Class = cls, Prevalence = prev$label[match(kos, prev$KO)],
+                    Class = cls, Prevalence = prev$label[match(kos, prev$KO)], Robust = robust,
                     stringsAsFactors = FALSE);
   # a KO switched on or off is often too sparse in one group for a ratio test: it is listed all the same
   extra <- prev[prev$label != "" & !prev$KO %in% kos, , drop = FALSE];
@@ -639,7 +743,7 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
                   "Expression difference (log2)", "Gene abundance difference (log2)", "Ratio log2FC", "Standard error", "P value", "FDR",
                   paste0("Samples with a ratio (", comp, ")"), paste0("Samples with a ratio (", ref, ")"),
                   "Samples with expression but no gene detected", "Gene abundance log2FC (limma)", "Gene abundance FDR",
-                  "Expression log2FC (limma)", "Expression FDR", "Class", "Expressed in");
+                  "Expression log2FC (limma)", "Expression FDR", "Class", "Expressed in", paste0("Per-copy change robust to a global shift of ", delta, " log2"));
   utils::write.csv(out, "expression_vs_gene.csv", row.names = FALSE);
   utils::write.csv(data.frame(KO = rownames(r$ratio), signif(r$ratio, 6), check.names = FALSE), "expression_gene_log2ratio.csv", row.names = FALSE);
   mbSetObj$analSet$mmp.expr <- list(res = res, r = r, var = var, comp = comp, ref = ref, covars = covars, block = block, group = g,
@@ -648,7 +752,8 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
   sig <- !is.na(res$FDR) & res$FDR < plvl;
   n.tested <- sum(res$Class != "Not tested");
   c(shared = nrow(r$ratio), tested = n.tested, untested = nrow(r$ratio) - n.tested, up = sum(sig & res$Log2FC > 0, na.rm = TRUE),
-    down = sum(sig & res$Log2FC < 0, na.rm = TRUE), switched = sum(res$Prevalence != "", na.rm = TRUE));
+    down = sum(sig & res$Log2FC < 0, na.rm = TRUE), switched = sum(res$Prevalence != "", na.rm = TRUE),
+    robust = sum(res$Robust == "yes", na.rm = TRUE), delta = round(delta, 2));
 }
 
 # The classes, from three tests with the same design: gene abundance (carriers), expression per gene copy, and total
@@ -728,7 +833,8 @@ MMPExprTable <- function(mbSetObj = NA, n = 1000L){
              log2fc = na(f(d$Log2FC)), p = na(vapply(d$P_value, p, "")), fdr = na(vapply(d$FDR, p, "")),
              n = ifelse(is.na(d$n.comp), "", paste0(d$n.comp, " / ", d$n.ref)),
              nogene = as.character(d$expr.without.gene), sig = ifelse(!is.na(d$FDR) & d$FDR < x$plvl, "yes", "no"),
-             class = d$Class, prev = ifelse(is.na(d$Prevalence), "", d$Prevalence), stringsAsFactors = FALSE);
+             class = d$Class, prev = ifelse(is.na(d$Prevalence), "", d$Prevalence), robust = ifelse(is.na(d$Robust), "", d$Robust),
+             stringsAsFactors = FALSE);
 }
 
 .mmp_omics_noun <- function(omics) if(omics == "metaproteome") "protein" else "transcript";
