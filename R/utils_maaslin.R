@@ -1004,7 +1004,8 @@ PostProcessMaaslin <- function(mbSetObj,analysis.var,comp=NULL, thresh = 0.05,ta
 ##   is.norm       "true": the table is read as it stands (relative abundances; no normalization); "false": the counts are scaled to proportions (TSS)
 ##   covariates    sample-sheet columns adjusted for; block: a column fitted as a random effect, "NA" for none
 PerformMaaslin3 <- function(mbSetObj, analysis.var, ref = "NA", taxrank = "OTU", is.norm = "false",
-                            covariates = character(0), block = "NA", thresh = 0.05) {
+                            covariates = character(0), block = "NA", thresh = 0.05,
+                            interaction = character(0), inter.ref = "NA") {
   mbSetObj <- .get.mbSetObj(mbSetObj);
   if (!requireNamespace("maaslin3", quietly = TRUE)) {
     AddErrMsg("The R package maaslin3 is not installed.");
@@ -1012,6 +1013,15 @@ PerformMaaslin3 <- function(mbSetObj, analysis.var, ref = "NA", taxrank = "OTU",
   }
   thresh <- as.numeric(thresh);
   covariates <- as.character(covariates); covariates <- covariates[!is.na(covariates) & nzchar(covariates) & covariates != "NA"];
+  # an interaction names two columns, one of them the tested column; the other changes that column's effect (formula: tested * other)
+  interaction <- as.character(interaction); interaction <- interaction[!is.na(interaction) & nzchar(interaction) & interaction != "NA"];
+  modifier <- character(0);
+  if (length(interaction)) {
+    modifier <- setdiff(interaction, analysis.var);
+    if (length(interaction) != 2L || length(modifier) != 1L) {
+      AddErrMsg("An interaction takes two different columns, and one of them is the tested column."); return(0);
+    }
+  }
   if (mbSetObj$module.type == "sdp") taxrank <- "OTU";
   objs <- ov_qs_read(if (is.norm == "false") "phyloseq_prenorm_objs.qs" else "phyloseq_objs.qs");
   tab <- if (taxrank == "OTU") objs$count_tables$OTU else objs$count_tables[[taxrank]];
@@ -1020,7 +1030,7 @@ PerformMaaslin3 <- function(mbSetObj, analysis.var, ref = "NA", taxrank = "OTU",
 
   meta <- mbSetObj$dataSet$sample_data;
   meta <- if (inherits(meta, "sample_data")) methods::as(meta, "data.frame") else as.data.frame(meta);
-  vars <- c(analysis.var, covariates, if (block != "NA") block);
+  vars <- c(analysis.var, modifier, covariates, if (block != "NA") block);
   if (anyDuplicated(vars) || !all(vars %in% colnames(meta))) {
     AddErrMsg("The tested column, the covariates and the blocking factor must be different columns of the sample sheet.");
     return(0);
@@ -1043,16 +1053,41 @@ PerformMaaslin3 <- function(mbSetObj, analysis.var, ref = "NA", taxrank = "OTU",
     meta <- meta[is.finite(meta[[analysis.var]]), , drop = FALSE];
     if (length(unique(meta[[analysis.var]])) < 2L) { AddErrMsg("The tested column must vary."); return(0); }
   }
+  inter.disc <- NA; inter.base <- NA_character_;
+  if (length(modifier)) {
+    inter.disc <- is.disc(modifier);
+    if (inter.disc) {
+      ml <- sort(unique(as.character(meta[[modifier]])));
+      inter.base <- if (!is.na(inter.ref) && inter.ref %in% ml) inter.ref else ml[1];
+      meta[[modifier]] <- factor(as.character(meta[[modifier]]), levels = c(inter.base, setdiff(ml, inter.base)));
+      if (nlevels(meta[[modifier]]) < 2L) { AddErrMsg(paste0("The column ", modifier, " has one value only, so there is no interaction to test.")); return(0); }
+      if (discrete) {
+        cells <- table(meta[[analysis.var]], meta[[modifier]]);
+        if (any(cells < 2L)) {
+          w <- which(cells < 2L, arr.ind = TRUE)[1L, ];
+          AddErrMsg(paste0("An interaction needs at least two samples in every combination of ", analysis.var, " and ", modifier, "; ",
+                           rownames(cells)[w[1L]], " and ", colnames(cells)[w[2L]], " has ", cells[w[1L], w[2L]], "."));
+          return(0);
+        }
+      }
+    } else {
+      meta[[modifier]] <- suppressWarnings(as.numeric(as.character(meta[[modifier]])));
+      meta <- meta[is.finite(meta[[modifier]]), , drop = FALSE];
+      if (length(unique(meta[[modifier]])) < 2L) { AddErrMsg(paste0("The column ", modifier, " must vary to test an interaction.")); return(0); }
+      meta[[modifier]] <- meta[[modifier]] - mean(meta[[modifier]]);   # the tested column's own effect is then read at the average value
+    }
+  }
   for (v in covariates) meta[[v]] <- if (is.disc(v)) factor(as.character(meta[[v]])) else suppressWarnings(as.numeric(as.character(meta[[v]])));
   # plain names inside the model: a column or feature name with a space or a symbol cannot stand in a formula
-  shown <- vars; names(meta) <- c("primary", if (length(covariates)) paste0("adjust_", seq_along(covariates)), if (block != "NA") "block");
+  shown <- vars; names(meta) <- c("primary", if (length(modifier)) "second", if (length(covariates)) paste0("adjust_", seq_along(covariates)), if (block != "NA") "block");
   fixed <- setdiff(names(meta), "block");
   if ("block" %in% names(meta)) meta$block <- factor(as.character(meta$block));
-  mm <- stats::model.matrix(stats::reformulate(fixed), meta);
+  fixed.terms <- if (length(modifier)) c("primary * second", setdiff(fixed, c("primary", "second"))) else fixed;
+  mm <- stats::model.matrix(stats::reformulate(fixed.terms), meta);
   if (qr(mm)$rank < ncol(mm) || nrow(mm) <= ncol(mm)) {
     AddErrMsg("The design cannot be fitted: a covariate repeats the groups, or there are too few samples."); return(0);
   }
-  form <- paste("~", paste(c(fixed, if ("block" %in% names(meta)) "(1|block)"), collapse = " + "));
+  form <- paste("~", paste(c(fixed.terms, if ("block" %in% names(meta)) "(1|block)"), collapse = " + "));
 
   x <- tab[, rownames(meta), drop = FALSE];
   x <- x[rowSums(x > 0, na.rm = TRUE) > 0, , drop = FALSE];
@@ -1071,22 +1106,34 @@ PerformMaaslin3 <- function(mbSetObj, analysis.var, ref = "NA", taxrank = "OTU",
   }, error = function(e) { AddErrMsg(paste0("MaAsLin 3 stopped: ", conditionMessage(e))); NULL });
   unlink(out, recursive = TRUE);
   if (is.null(res)) return(0);
+  # the tested column's terms: its own (level or slope) and, with an interaction, the terms that join it with the other column (a name holds a colon)
   res <- res[res$metadata == "primary", , drop = FALSE];
-  key <- unique(res[, c("feature", "value")]);
-  pick <- function(model, col) { r <- res[res$model == model, , drop = FALSE]; r[[col]][match(paste(key$feature, key$value), paste(r$feature, r$value))]; }
-  joint <- vapply(seq_len(nrow(key)), function(i) { q <- res$qval_joint[res$feature == key$feature[i] & res$value == key$value[i]]; q <- q[is.finite(q)]; if (length(q)) min(q) else NA_real_; }, numeric(1));
+  key <- unique(res[, c("feature", "name")]);
+  pick <- function(model, col) { r <- res[res$model == model, , drop = FALSE]; r[[col]][match(paste(key$feature, key$name), paste(r$feature, r$name))]; }
+  joint <- vapply(seq_len(nrow(key)), function(i) { q <- res$qval_joint[res$feature == key$feature[i] & res$name == key$name[i]]; q <- q[is.finite(q)]; if (length(q)) min(q) else NA_real_; }, numeric(1));
+  is.ix <- grepl(":", key$name, fixed = TRUE);
+  lvl.a <- sub("^primary", "", sub(":.*$", "", key$name));                 # the tested column's level in the term ("" for a slope)
+  lvl.b <- ifelse(is.ix, sub("^[^:]*:second", "", key$name), "");          # the other column's level in an interaction term ("" for a slope)
+  a.says <- if (discrete) { if (nlevels(meta$primary) > 2L) paste0(analysis.var, " (", lvl.a, " vs ", ref, ") effect") else paste0(analysis.var, " effect") } else paste0(analysis.var, " slope");
+  b.says <- if (!length(modifier)) "" else if (inter.disc) paste0(" in ", lvl.b, " vs ", inter.base) else paste0(" per unit of ", modifier);
+  where.main <- if (!length(modifier)) "" else if (inter.disc) paste0(" in ", inter.base) else paste0(" at the average ", modifier);
+  comp <- ifelse(is.ix, paste0(a.says, b.says), paste0(if (discrete) paste0(lvl.a, " vs ", ref) else paste0("per unit of ", analysis.var), where.main));
+  shown.fixed <- shown[seq_along(fixed)];                                   # the columns' own names, in the order of the model
+  shown.terms <- if (length(modifier)) c(paste(shown.fixed[1L], "*", shown.fixed[2L]), shown.fixed[-(1:2)]) else shown.fixed;
   rt <- data.frame(Feature = feats[match(key$feature, rownames(x))],
-                   Comparison = if (discrete) paste0(key$value, " vs ", ref) else analysis.var,
+                   Comparison = comp,
                    Abundance_log2FC = pick("abundance", "coef"), Abundance_SE = pick("abundance", "stderr"), Abundance_P = pick("abundance", "pval_individual"), Abundance_FDR = pick("abundance", "qval_individual"),
                    Prevalence_logOdds = pick("prevalence", "coef"), Prevalence_SE = pick("prevalence", "stderr"), Prevalence_P = pick("prevalence", "pval_individual"), Prevalence_FDR = pick("prevalence", "qval_individual"),
                    Joint_FDR = joint, Samples = pick("prevalence", "N"), Detected = pick("prevalence", "N_not_zero"),
                    check.names = FALSE, stringsAsFactors = FALSE);
+  if (length(modifier)) rt$Term <- ifelse(is.ix, "interaction", "main effect");
   rt <- rt[order(rt$Joint_FDR, rt$Feature), , drop = FALSE]; rownames(rt) <- NULL;
   fast.write(rt, file = "maaslin3_results.csv", row.names = FALSE);
   mbSetObj$analSet$maaslin3 <- list(resTable = rt, sig.count = sum(rt$Joint_FDR < thresh, na.rm = TRUE),
     params = list(primary = analysis.var, reference = if (discrete) ref else NA, discrete = discrete, covariates = covariates, block = block,
+                  interaction = if (length(modifier)) c(analysis.var, modifier) else character(0), modifier.reference = inter.base, modifier.discrete = inter.disc,
                   taxrank = taxrank, thresh = thresh, normalization = if (is.norm == "false") "TSS" else "NONE", transform = "LOG",
-                  formula = paste("~", paste(c(shown[seq_along(fixed)], if (block != "NA") paste0("(1|", block, ")")), collapse = " + ")),
+                  formula = paste("~", paste(c(shown.terms, if (block != "NA") paste0("(1|", block, ")")), collapse = " + ")),
                   median_reference = suppressWarnings(stats::median(res$null_hypothesis[res$model == "abundance"], na.rm = TRUE)),
                   samples = nrow(meta), features = nrow(x), version = as.character(utils::packageVersion("maaslin3"))));
   return(.set.mbSetObj(mbSetObj));
