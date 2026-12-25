@@ -22,24 +22,32 @@
              Support = as.integer(n), Detail = detail, stringsAsFactors = FALSE);
 }
 
-# Spearman correlation between the compared taxa over the samples, with a Benjamini-Hochberg FDR.
-.m12_coabundance <- function(rel, cutoff){
+# Spearman correlation between the compared taxa over the samples. The Benjamini-Hochberg FDR is taken over
+# every pair tested (not only those passing the rho cutoff); an edge needs |rho| >= cutoff and FDR < 0.05.
+.m12_coabundance <- function(rel, cutoff, fdr.cut = 0.05){
   if(ncol(rel) < 5) return(NULL);
   r <- suppressWarnings(stats::cor(t(rel), method = "spearman"));
   n <- ncol(rel);
   ij <- which(upper.tri(r), arr.ind = TRUE);
   rho <- r[ij];
-  keep <- !is.na(rho) & abs(rho) >= cutoff;
-  if(!any(keep)) return(NULL);
-  ij <- ij[keep, , drop = FALSE]; rho <- rho[keep];
-  # t approximation; exact p-values are not needed to rank the edges
+  ok <- !is.na(rho);
+  ij <- ij[ok, , drop = FALSE]; rho <- rho[ok];
+  if(!length(rho)) return(NULL);
+  # t approximation to the null distribution of Spearman's rho (as in cor.test with exact = FALSE)
   tst <- rho * sqrt((n - 2) / pmax(1e-12, 1 - rho^2));
   p <- 2 * stats::pt(-abs(tst), df = n - 2);
   fdr <- stats::p.adjust(p, "BH");
+  keep <- abs(rho) >= cutoff & fdr < fdr.cut;
+  if(!any(keep)) return(NULL);
+  ij <- ij[keep, , drop = FALSE]; rho <- rho[keep]; fdr <- fdr[keep];
   nm <- .m12_label(rownames(rel));
   .m12_edge(nm[ij[, 1]], nm[ij[, 2]], "coabundance", rho, FALSE,
             sprintf("Spearman rho %s, FDR %s", .m12_num(rho), .m12_num(fdr)), 1L);
 }
+
+# Published association types whose weight is a signed co-occurrence measure, so its sign is a direction.
+# MINE, Dice index and binding are unsigned, and "metabolic influence" is not a co-occurrence measure.
+.m12_signed_types <- c("SparCC", "FlashWeave", "Spearman correlation", "Pearson correlation");
 
 # One edge per pair the studies report, carrying how many said positive and how many negative.
 .m12_reported_edges <- function(res){
@@ -54,10 +62,11 @@
   s <- split(seq_len(nrow(x)), paste(a, b));
   nm <- .m12_label(used$Taxon);
   do.call(rbind, lapply(s, function(k){
-    w <- x$weight[k];
-    pos <- sum(w > 0, na.rm = TRUE); neg <- sum(w < 0, na.rm = TRUE);
+    sg <- x$interaction_type[k] %in% .m12_signed_types; w <- x$weight[k][sg];
+    pos <- sum(w > 0, na.rm = TRUE); neg <- sum(w < 0, na.rm = TRUE); nod <- sum(!sg);
     .m12_edge(nm[a[k[1]]], nm[b[k[1]]], "reported", (pos - neg) / max(1, pos + neg), FALSE,
-              sprintf("%d positive, %d negative; %s", pos, neg,
+              sprintf("%d positive, %d negative%s; %s", pos, neg,
+                      if(nod) sprintf(", %d without a direction", nod) else "",
                       .m12_some(unique(x$interaction_type[k]), 3L)), length(k));
   }));
 }
@@ -282,10 +291,11 @@ M12GetReplication <- function(){
       return(data.frame(a = a, b = b, rho = .m12_num(rho), studies = 0L, agree = "",
                         methods = "", contexts = "", pmid = "not reported", stringsAsFactors = FALSE));
     }
-    w <- x$weight[hit];
+    sg <- x$interaction_type[hit] %in% .m12_signed_types; w <- x$weight[hit][sg];
     same <- sum(sign(w) == sign(rho), na.rm = TRUE); other <- sum(sign(w) == -sign(rho), na.rm = TRUE);
     data.frame(a = a, b = b, rho = .m12_num(rho), studies = length(unique(x$pmid[hit])),
-               agree = sprintf("%d of %d in the same direction", same, same + other),
+               agree = if(same + other) sprintf("%d of %d in the same direction", same, same + other)
+                       else "no signed measure reported",
                methods = .m12_some(unique(x$interaction_type[hit]), 3L),
                contexts = .m12_some(unique(x$context[hit]), 2L),
                pmid = .m12_some(unique(x$pmid[hit]), 3L), stringsAsFactors = FALSE);

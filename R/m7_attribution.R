@@ -90,6 +90,7 @@
 
 .m7_attr_module_names <- function(ids) {
   out <- setNames(ids, ids);
+  if(!exists("rpath")) return(out);   # set by the server at start-up; without it, ids stand in for names
   f <- paste0(rpath, "data/meteor2_modules_definition.tsv");
   if (!file.exists(f)) return(out);
   d <- tryCatch(.m7_attr_read(f, colClasses = "character"), error = function(e) NULL);

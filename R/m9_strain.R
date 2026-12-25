@@ -356,6 +356,151 @@ M9ComputeStrainSharing <- function(pairs, metadata, from = NULL, to = NULL,
   list(summary = summary, pairs = details)
 }
 
+# Same-strain rate of a set of comparisons: same strain / assessed. NA when nothing was assessed.
+.m9_strain_rate <- function(status) {
+  n <- sum(status != "not_assessed")
+  if (n) sum(status == "same_strain") / n else NA_real_
+}
+
+# Paired Wilcoxon signed-rank test (Wilcoxon 1945) of two matched rate vectors.
+# Units with a missing rate on either side are dropped; fewer than two complete units are not tested.
+.m9_strain_signed_rank <- function(a, b) {
+  keep <- is.finite(a) & is.finite(b)
+  a <- a[keep]; b <- b[keep]
+  if (length(a) < 2L) {
+    return(list(status = "too_few_units", n = length(a),
+                median_first = if (length(a)) stats::median(a) else NA_real_,
+                median_second = if (length(b)) stats::median(b) else NA_real_,
+                p_value = NA_real_, keep = keep))
+  }
+  p <- if (all(a == b)) NA_real_ else
+    suppressWarnings(stats::wilcox.test(a, b, paired = TRUE)$p.value)
+  list(status = if (is.na(p)) "no_difference_to_rank" else "ok", n = length(a),
+       median_first = stats::median(a), median_second = stats::median(b),
+       p_value = p, keep = keep)
+}
+
+#' Overall related versus unrelated strain sharing, with the subject as the unit
+#'
+#' Per-species Fisher tests need independent pairs, which a design that reuses subjects does not
+#' provide. This test takes one pair of rates per subject instead: the same-strain rate of its
+#' related pairs (same strain / assessed, pooled over species) and the mean same-strain rate of the
+#' unrelated pairs that involve one of its samples. The two rates are compared with the paired
+#' Wilcoxon signed-rank test (Wilcoxon 1945).
+#' @param details Pair details from M9ComputeStrainSharing (msp_name, sample1, sample2, group, status).
+#' @param metadata Sample metadata.
+#' @return List: status, n_subjects, median_related, median_unrelated, p_value and the per-subject rates.
+#' @export
+M9TestStrainSharingRates <- function(details, metadata) {
+  .m9_strain_check_columns(details, c("msp_name", "sample1", "sample2", "group", "status"),
+                           "Sharing pair details")
+  meta <- .m9_strain_metadata(metadata)
+  empty <- data.frame(subject_id = character(), related_pairs = integer(), unrelated_pairs = integer(),
+                      related_rate = numeric(), unrelated_rate = numeric(), stringsAsFactors = FALSE)
+  out <- function(status, test = NULL, subjects = empty) {
+    list(status = status, n_subjects = if (is.null(test)) 0L else test$n,
+         median_related = if (is.null(test)) NA_real_ else test$median_first,
+         median_unrelated = if (is.null(test)) NA_real_ else test$median_second,
+         p_value = if (is.null(test)) NA_real_ else test$p_value,
+         method = "Paired Wilcoxon signed-rank test (Wilcoxon 1945); one pair of rates per subject",
+         subjects = subjects)
+  }
+  if (!nrow(details)) return(out("no_assessed_pairs"))
+  key <- .m9_strain_key(details$sample1, details$sample2)
+  rate <- tapply(details$status, key, .m9_strain_rate)
+  info <- details[!duplicated(key), c("sample1", "sample2", "group"), drop = FALSE]
+  info$rate <- unname(rate[.m9_strain_key(info$sample1, info$sample2)])
+  subject <- stats::setNames(meta$subject_id, meta$sample_id)
+  info$subject1 <- unname(subject[info$sample1])
+  info$subject2 <- unname(subject[info$sample2])
+  info <- info[is.finite(info$rate), , drop = FALSE]
+  rel <- info[info$group == "related", , drop = FALSE]
+  unrel <- info[info$group == "unrelated", , drop = FALSE]
+  if (!nrow(rel)) return(out("no_assessed_related_pairs"))
+  ids <- unique(c(rel$subject1, rel$subject2))
+  subjects <- do.call(rbind, lapply(ids, function(s) {
+    r <- rel$rate[rel$subject1 == s | rel$subject2 == s]
+    u <- unrel$rate[unrel$subject1 == s | unrel$subject2 == s]
+    data.frame(subject_id = s, related_pairs = length(r), unrelated_pairs = length(u),
+               related_rate = if (length(r)) mean(r) else NA_real_,
+               unrelated_rate = if (length(u)) mean(u) else NA_real_, stringsAsFactors = FALSE)
+  }))
+  test <- .m9_strain_signed_rank(subjects$related_rate, subjects$unrelated_rate)
+  subjects$tested <- test$keep
+  out(test$status, test, subjects)
+}
+
+#' Donor-recipient strain sharing against unrelated donors
+#'
+#' For each recipient sample, the same-strain rate with its own donor (same strain / assessed,
+#' pooled over species and over that donor's samples) and the mean of the same rates with the other
+#' donors of the study. The two rates are compared with the paired Wilcoxon signed-rank test
+#' (Wilcoxon 1945); with few recipients the test has little power.
+#' @param pairs Classified comparisons.
+#' @param metadata Sample metadata.
+#' @param donors Data frame: sample_id, donor_id.
+#' @param recipients Data frame: sample_id, subject_id, donor_id (the donor the subject received).
+#' @param msp.ids Optional vector of MSPs.
+#' @return List: status, n_recipients, median_own, median_other, p_value, per-recipient rates and
+#' the donor-recipient rate of every donor.
+#' @export
+M9CompareDonorStrainSharing <- function(pairs, metadata, donors, recipients, msp.ids = NULL) {
+  meta <- .m9_strain_metadata(metadata)
+  .m9_strain_check_columns(donors, c("sample_id", "donor_id"), "Donor samples")
+  .m9_strain_check_columns(recipients, c("sample_id", "subject_id", "donor_id"), "Recipient samples")
+  if (!length(donors$sample_id) || !all(donors$sample_id %in% meta$sample_id) ||
+      !all(recipients$sample_id %in% meta$sample_id)) {
+    stop("Unknown donor or recipient sample.", call. = FALSE)
+  }
+  if (anyDuplicated(donors$sample_id) || anyDuplicated(recipients$sample_id) ||
+      any(recipients$sample_id %in% donors$sample_id)) {
+    stop("Each donor and recipient sample must be listed once.", call. = FALSE)
+  }
+  empty <- data.frame(subject_id = character(), sample_id = character(), own_donor = character(),
+                      own_rate = numeric(), other_donors = integer(), other_rate = numeric(),
+                      stringsAsFactors = FALSE)
+  out <- function(status, test = NULL, rows = empty, rates = NULL) {
+    list(status = status, n_recipients = if (is.null(test)) 0L else test$n,
+         median_own = if (is.null(test)) NA_real_ else test$median_first,
+         median_other = if (is.null(test)) NA_real_ else test$median_second,
+         p_value = if (is.null(test)) NA_real_ else test$p_value,
+         method = "Paired Wilcoxon signed-rank test (Wilcoxon 1945); one pair of rates per recipient",
+         recipients = rows, rates = rates)
+  }
+  if (length(unique(donors$donor_id)) < 2L) return(out("needs_two_donor_groups"))
+  if (!nrow(recipients)) return(out("no_recipient_samples"))
+  design <- expand.grid(donor_sample = donors$sample_id, sample_id = recipients$sample_id,
+                        KEEP.OUT.ATTRS = FALSE, stringsAsFactors = FALSE)
+  design$donor_id <- donors$donor_id[match(design$donor_sample, donors$sample_id)]
+  design$subject_id <- recipients$subject_id[match(design$sample_id, recipients$sample_id)]
+  design$own_donor <- recipients$donor_id[match(design$sample_id, recipients$sample_id)]
+  design$group <- ifelse(design$donor_id == design$own_donor, "related", "unrelated")
+  d <- data.frame(sample1 = design$donor_sample, sample2 = design$sample_id,
+                  group = design$group, donor_id = design$donor_id,
+                  subject_id = design$subject_id, own_donor = design$own_donor,
+                  stringsAsFactors = FALSE)
+  details <- .m9_strain_join_pairs(pairs, d, msp.ids)
+  key <- paste(details$sample2, details$donor_id, sep = "\t")
+  rate <- tapply(details$status, key, .m9_strain_rate)
+  rates <- details[!duplicated(key), c("sample2", "subject_id", "donor_id", "own_donor", "group"), drop = FALSE]
+  names(rates)[1L] <- "sample_id"
+  rates$rate <- unname(rate[paste(rates$sample_id, rates$donor_id, sep = "\t")])
+  rownames(rates) <- NULL
+  rows <- do.call(rbind, lapply(seq_len(nrow(recipients)), function(i) {
+    y <- rates[rates$sample_id == recipients$sample_id[i], , drop = FALSE]
+    own <- y$rate[y$group == "related" & is.finite(y$rate)]
+    other <- y$rate[y$group == "unrelated" & is.finite(y$rate)]
+    data.frame(subject_id = recipients$subject_id[i], sample_id = recipients$sample_id[i],
+               own_donor = recipients$donor_id[i],
+               own_rate = if (length(own)) mean(own) else NA_real_,
+               other_donors = length(other),
+               other_rate = if (length(other)) mean(other) else NA_real_, stringsAsFactors = FALSE)
+  }))
+  test <- .m9_strain_signed_rank(rows$own_rate, rows$other_rate)
+  rows$tested <- test$keep
+  out(test$status, test, rows, rates)
+}
+
 #' Report strain persistence across consecutive scheduled visits
 #' @param pairs Classified comparisons.
 #' @param metadata Sample metadata.

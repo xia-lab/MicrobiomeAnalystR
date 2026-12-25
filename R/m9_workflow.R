@@ -339,7 +339,7 @@ M9SetStrainSettings <- function(distance.cutoff = 1e-4, min.overlap = 50, visit.
   set$classified <- p
   set$settings <- list(cutoff = distance.cutoff, overlap = min.overlap, order = visit.order, from = from, to = to,
                        between = between.visit)
-  set$sharing <- set$persistence <- set$transmission <- set$permanova <- NULL
+  set$sharing <- set$persistence <- set$transmission <- set$transmission_test <- set$permanova <- NULL
   .m9_wf_put(set)
   first <- c("msp_name", "species", "sample1", "sample2")
   .m9_wf_write(p[, c(first, setdiff(names(p), first))], "strain_pair_classifications.csv")
@@ -377,19 +377,50 @@ M9GetAvailability <- function() {
 
 #' Strain sharing within versus between subjects
 #' @return Named numeric vector: species (all), with_within (species with assessed within-subject pairs),
-#' with_both (species with assessed pairs in both groups), tested (species with a Fisher p-value).
+#' with_both (species with assessed pairs in both groups), tested (species with a Fisher p-value),
+#' subjects (subjects in the overall paired test).
 M9ComputeSharing <- function() {
   set <- .m9_wf_get(); p <- .m9_wf_need(set, "classified"); s <- set$settings
   res <- M9ComputeStrainSharing(p, set$bundle$metadata, s$from, s$to, s$between, fisher = TRUE, msp.ids = set$ids)
   res$summary$species <- unname(set$labels[res$summary$msp_name])
   res$pairs$species <- unname(set$labels[res$pairs$msp_name])
+  res$overall <- M9TestStrainSharingRates(res$pairs, set$bundle$metadata)
   set$sharing <- res
   .m9_wf_put(set)
   .m9_wf_write(res$summary, "strain_sharing_summary.csv")
   .m9_wf_write(res$pairs, "strain_sharing_pairs.csv")
+  .m9_wf_write(res$overall$subjects, "strain_sharing_subject_rates.csv")
   x <- res$summary
   c(species = nrow(x), with_within = sum(x$related_assessed > 0),
-    with_both = sum(x$related_assessed > 0 & x$unrelated_assessed > 0), tested = sum(!is.na(x$p_value)))
+    with_both = sum(x$related_assessed > 0 & x$unrelated_assessed > 0), tested = sum(!is.na(x$p_value)),
+    subjects = res$overall$n_subjects)
+}
+
+.m9_wf_rate_text <- c(ok = "", too_few_units = "Not tested: fewer than two subjects have both rates.",
+  no_difference_to_rank = "Not tested: the two rates are identical in every subject.",
+  no_assessed_pairs = "Not tested: no assessed comparison.",
+  no_assessed_related_pairs = "Not tested: no assessed within-subject pair.",
+  needs_two_donor_groups = "Not tested: the metadata has only one donor, so there is no unrelated donor.",
+  no_recipient_samples = "Not tested: no recipient sample at this visit.")
+
+# One row of the overall paired comparison, as text for the page.
+.m9_wf_rate_row <- function(x, first, second) {
+  c(status = x$status, note = unname(.m9_wf_or(.m9_wf_rate_text[x$status], x$status)),
+    n = as.character(x$n), first = trimws(.m9_wf_fmt(x$median_first)),
+    second = trimws(.m9_wf_fmt(x$median_second)), p_value = trimws(.m9_wf_p(x$p_value)),
+    method = x$method, first_label = first, second_label = second)
+}
+
+#' The overall related-vs-unrelated sharing test, with the subject as the unit
+#' @return Named character vector: status, note, n (subjects), first (median within-subject rate),
+#' second (median between-subject rate), p_value, method, first_label, second_label.
+M9GetSharingTest <- function() {
+  set <- .m9_wf_get(); s <- set$settings
+  x <- .m9_wf_need(set, "sharing")$overall
+  .m9_wf_rate_row(list(status = x$status, n = x$n_subjects, median_first = x$median_related,
+                       median_second = x$median_unrelated, p_value = x$p_value, method = x$method),
+                  paste0("within subject (", s$from, " vs ", s$to, ")"),
+                  paste0("between subjects (", s$between, ")"))
 }
 
 .m9_wf_sharing_rows <- function(x) {
@@ -511,11 +542,30 @@ M9PlotPersistence <- function(imgName, format = "png", dpi = 72, top = 30L) {
   "OK"
 }
 
+# Which recipient visit is "after the transplant" and which is the baseline before it. The second
+# within-subject visit of the settings when recipients have it; otherwise the last visit of the visit
+# order with recipient samples. The baseline is the first within-subject visit when it differs.
+.m9_wf_recipient_visits <- function(md, settings, recipient.samples) {
+  v <- md$timepoint[md$sample_id %in% recipient.samples]
+  post <- if (settings$to %in% v) settings$to else {
+    have <- settings$order[settings$order %in% v]
+    if (length(have)) have[length(have)] else NA_character_
+  }
+  pre <- if (!is.na(post) && settings$from %in% v && !identical(settings$from, post)) settings$from else NA_character_
+  c(post = post, pre = pre)
+}
+
 #' Strain sharing between donors and recipients (pair_id and role columns of the metadata)
+#'
+#' The summary counts the recipient samples taken after the transplant; samples taken before it are
+#' counted separately as the baseline. Each recipient's post-transplant sharing with its own donor is
+#' also compared with its sharing with the other donors (M9CompareDonorStrainSharing).
 #' @return Named numeric vector: pairs, species (with at least one assessed pair), shared (pair-species with the
-#' same strain), assessed (pair-species assessed).
+#' same strain), assessed (pair-species assessed) - all for the post-transplant visit - then
+#' baseline_pairs, baseline_species, baseline_shared, baseline_assessed, and recipients (recipients in
+#' the own-donor versus other-donor test).
 M9ComputeTransmission <- function() {
-  set <- .m9_wf_get(); p <- .m9_wf_need(set, "classified")
+  set <- .m9_wf_get(); p <- .m9_wf_need(set, "classified"); s <- set$settings
   md <- set$bundle$metadata
   roles <- .m9_wf_roles(md)
   if (is.null(roles)) {
@@ -527,21 +577,57 @@ M9ComputeTransmission <- function() {
   x$recipient_subject <- md$subject_id[match(x$sample2, md$sample_id)]
   x$recipient_visit <- md$timepoint[match(x$sample2, md$sample_id)]
   x$species <- unname(set$labels[x$msp_name])
+  visits <- .m9_wf_recipient_visits(md, s, unique(x$sample2))
+  x$phase <- ifelse(!is.na(visits[["post"]]) & x$recipient_visit == visits[["post"]], "post",
+                    ifelse(!is.na(visits[["pre"]]) & x$recipient_visit == visits[["pre"]], "pre", "other"))
+  donors <- unique(data.frame(sample_id = roles$sample_id[roles$role == "donor"],
+                              donor_id = roles$group[roles$role == "donor"], stringsAsFactors = FALSE))
+  rec <- unique(data.frame(sample_id = roles$sample_id[roles$role == "recipient"],
+                           donor_id = roles$group[roles$role == "recipient"], stringsAsFactors = FALSE))
+  rec <- rec[rec$sample_id %in% x$sample2[x$phase == "post"], , drop = FALSE]
+  rec$subject_id <- md$subject_id[match(rec$sample_id, md$sample_id)]
+  cmp <- if (nrow(rec)) M9CompareDonorStrainSharing(p, md, donors, rec[c("sample_id", "subject_id", "donor_id")],
+                                                    msp.ids = set$ids) else
+    list(status = "no_recipient_samples", n_recipients = 0L, median_own = NA_real_, median_other = NA_real_,
+         p_value = NA_real_, method = "Paired Wilcoxon signed-rank test (Wilcoxon 1945); one pair of rates per recipient",
+         recipients = NULL)
   set$transmission <- x
+  set$transmission_test <- c(cmp, list(visits = visits))
   .m9_wf_put(set)
   .m9_wf_write(x, "strain_transmission.csv")
-  a <- x[x$status != "not_assessed", , drop = FALSE]
-  c(pairs = length(unique(x$pair_id)), species = length(unique(a$msp_name)), shared = sum(a$status == "same_strain"),
-    assessed = nrow(a))
+  if (!is.null(cmp$recipients)) .m9_wf_write(cmp$recipients, "strain_transmission_donor_rates.csv")
+  count <- function(phase) {
+    y <- x[x$phase == phase, , drop = FALSE]; a <- y[y$status != "not_assessed", , drop = FALSE]
+    c(pairs = length(unique(y$pair_id)), species = length(unique(a$msp_name)),
+      shared = sum(a$status == "same_strain"), assessed = nrow(a))
+  }
+  post <- count("post"); pre <- count("pre")
+  c(post, stats::setNames(pre, paste0("baseline_", names(pre))), recipients = cmp$n_recipients)
+}
+
+#' The own-donor versus other-donor test of the transmission page
+#' @return Named character vector: status, note, n (recipients), first (median rate with the own donor),
+#' second (median rate with the other donors), p_value, method, first_label, second_label, plus
+#' post_visit and baseline_visit ("" when the metadata has none).
+M9GetTransmissionTest <- function() {
+  set <- .m9_wf_get(); .m9_wf_need(set, "transmission")
+  x <- set$transmission_test
+  row <- .m9_wf_rate_row(list(status = x$status, n = x$n_recipients, median_first = x$median_own,
+                              median_second = x$median_other, p_value = x$p_value, method = x$method),
+                         "own donor", "other donors")
+  c(row, post_visit = .m9_wf_or(x$visits[["post"]], ""), baseline_visit = .m9_wf_or(x$visits[["pre"]], ""))
 }
 
 #' Transmission table for the page: one row per donor-recipient pair and species with an assessed comparison
 M9GetTransmissionTable <- function() {
   set <- .m9_wf_get(); x <- .m9_wf_need(set, "transmission")
   x <- x[x$status != "not_assessed", , drop = FALSE]
-  x <- x[order(x$status != "same_strain", x$group, x$recipient_subject, x$recipient_visit, x$msp_name), , drop = FALSE]
+  x <- x[order(x$phase != "post", x$status != "same_strain", x$group, x$recipient_subject, x$recipient_visit,
+               x$msp_name), , drop = FALSE]
   data.frame(group = x$group, donor = x$sample1, recipient = x$sample2, recipient_subject = x$recipient_subject,
-             recipient_visit = x$recipient_visit, msp_name = x$msp_name,
+             recipient_visit = x$recipient_visit,
+             phase = c(post = "After transplant", pre = "Before transplant", other = "Other visit")[x$phase],
+             msp_name = x$msp_name,
              species = ifelse(is.na(x$species), "", x$species),
              status = ifelse(x$status == "same_strain", "Same strain", "Different strain"),
              distance = .m9_wf_fmt(x$distance), overlap = .m9_wf_fmt(x$overlap_noIUPAC_info_pc),
