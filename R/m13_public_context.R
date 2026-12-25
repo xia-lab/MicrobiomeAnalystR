@@ -201,6 +201,25 @@ M13GetMatchSummary <- function(){
           m$median.share, m$min.share)
 }
 
+# Classical scaling (Gower 1966) on the first two axes. Only the two leading eigenvectors are needed,
+# so they are found by the Lanczos method (RSpectra) when it is installed; each axis's share is its
+# eigenvalue over the total variation, the trace of the centred matrix (Legendre & Legendre 2012).
+.m13_pcoa2 <- function(D){
+  A <- -0.5 * D^2;
+  m <- rowMeans(A);                                             # A is symmetric
+  B <- A - outer(m, m, "+") + mean(A);
+  if(requireNamespace("RSpectra", quietly = TRUE)){
+    e <- RSpectra::eigs_sym(B, 2, which = "LA");
+    val <- e$values; vec <- e$vectors;
+  } else {
+    e <- eigen(B, symmetric = TRUE);
+    val <- e$values[1:2]; vec <- e$vectors[, 1:2];
+  }
+  pts <- sweep(vec, 2, sqrt(pmax(val, 0)), "*");
+  rownames(pts) <- rownames(D);
+  list(points = pts, eig = val, total = sum(diag(B)))
+}
+
 # Gower (1968): coordinates of new points in a fixed principal coordinate space.
 # X: reference coordinates (n x k), lambda: their eigenvalues, D2: squared reference distances,
 # d2: squared distances from each new point to the reference (new x n)
@@ -273,12 +292,19 @@ M13PlaceSamples <- function(mbSetObj = NA, rows = "", level = "species", metadat
   if(any(cs <= 0)){ AddErrMsg("Some of your samples share no named taxa with the reference; they are left out."); U <- U[, cs > 0, drop = FALSE]; cs <- cs[cs > 0] }
   U <- sweep(U, 2, cs, "/");
 
-  D <- as.matrix(vegan::vegdist(t(R), method = "bray"));
-  pc <- stats::cmdscale(D, k = 2, eig = TRUE);
-  pos <- pc$eig[pc$eig > 0];
-  pct <- round(100 * pc$eig[1:2] / sum(pos), 1);
+  # the reference map depends only on the reference samples and the level: kept for the session
+  key <- paste(level, paste(colnames(R), collapse = ","));
+  pc <- if(exists(".m13_pcoa_cache", envir = .GlobalEnv) && identical(.GlobalEnv$.m13_pcoa_cache$key, key))
+          .GlobalEnv$.m13_pcoa_cache else NULL;
+  if(is.null(pc)){
+    D <- as.matrix(vegan::vegdist(t(R), method = "bray"));
+    pc <- .m13_pcoa2(D);
+    pc$D2 <- D^2; pc$key <- key;
+    assign(".m13_pcoa_cache", pc, envir = .GlobalEnv);
+  }
+  pct <- round(100 * pc$eig / pc$total, 1);
   Dx <- .m13_bray_cross(U, R);                                 # user x reference
-  Y <- .m13_gower_add(pc$points, pc$eig[1:2], D^2, Dx^2);
+  Y <- .m13_gower_add(pc$points, pc$eig, pc$D2, Dx^2);
 
   # most similar reference samples
   nn <- t(apply(Dx, 1, function(d) order(d)[seq_len(min(k, length(d)))]));

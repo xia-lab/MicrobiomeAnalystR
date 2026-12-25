@@ -2116,21 +2116,26 @@ M7ComputeHumannRedundancy <- function(x, features = NULL) {
                         KEEP.OUT.ATTRS = FALSE, stringsAsFactors = FALSE)
   result$carrier_count <- 0L
   result$shannon <- 0
-  for (i in seq_len(nrow(result))) {
-    rows <- which(x$features$feature_id == result$feature_id[i] &
-                    x$features$stratified)
-    rows <- rows[!is.na(x$features$taxon[rows]) & nzchar(x$features$taxon[rows])]
-    if (length(rows) == 0) next
-    abundance <- x$abundance[rows, result$sample[i]]
-    taxa <- x$features$taxon[rows]
-    sums <- tapply(abundance, taxa, sum)
-    sums <- sums[sums > 0]
-    result$carrier_count[i] <- length(sums)
-    if (length(sums) > 0) {
-      p <- sums / sum(sums)
-      result$shannon[i] <- -sum(p * log(p))
-    }
-  }
+  # stratified rows with a named taxon, summed per feature and taxon in every sample at once
+  f <- x$features
+  rows <- which(f$stratified & !is.na(f$taxon) & nzchar(f$taxon) & f$feature_id %in% features)
+  if (length(rows) == 0) return(result)
+  ab <- as.matrix(x$abundance[rows, x$samples, drop = FALSE])
+  ab[is.na(ab)] <- 0
+  pair <- paste(f$feature_id[rows], f$taxon[rows], sep = "\r")
+  S <- rowsum(ab, pair, reorder = FALSE)                       # feature-taxon x sample
+  feat <- f$feature_id[rows][match(rownames(S), pair)]
+  pos <- S > 0
+  count <- rowsum(pos * 1, feat, reorder = FALSE)              # carriers: taxa with abundance > 0
+  tot <- rowsum(S * pos, feat, reorder = FALSE)
+  slog <- rowsum(ifelse(pos, S * log(ifelse(pos, S, 1)), 0), feat, reorder = FALSE)
+  # Shannon of the carriers' shares: -sum(p log p) = log(T) - sum(S log S) / T
+  H <- ifelse(tot > 0, log(ifelse(tot > 0, tot, 1)) - slog / ifelse(tot > 0, tot, 1), 0)
+  i <- match(result$feature_id, rownames(count))
+  j <- match(result$sample, colnames(count))
+  hit <- !is.na(i) & !is.na(j)
+  result$carrier_count[hit] <- as.integer(count[cbind(i[hit], j[hit])])
+  result$shannon[hit] <- H[cbind(i[hit], j[hit])]
   result
 }
 

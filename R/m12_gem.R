@@ -72,8 +72,44 @@
 
 # Taxa x samples relative abundances at the chosen rank, from the processed (filtered) table.
 # Each sample is divided by its total; the uploaded values are not otherwise changed.
+# Shotgun Data Profiling may run on a function table with the species table as its companion,
+# saved as uploaded in shotgun-integrity-input/taxonomy.(txt|csv). Taxa x samples (active samples),
+# named at the chosen rank from the MetaPhlAn lineage (k__...|s__...), the Meteor2 MSP lineage
+# (msp|kingdom|...|genus|species) or plain species names.
+.m12_companion_table <- function(mbSetObj, level){
+  f <- list.files("shotgun-integrity-input", pattern = "^taxonomy\\.(txt|csv)$", full.names = TRUE);
+  if(!length(f)) return(NULL);
+  tab <- data.table::fread(f[1], header = TRUE, check.names = FALSE, data.table = FALSE);
+  ids <- intersect(rownames(as.data.frame(as.matrix(mbSetObj$dataSet$sample_data))), colnames(tab));
+  if(!length(ids)) return(NULL);
+  id <- trimws(as.character(tab[[1]]));
+  mat <- as.matrix(tab[, ids, drop = FALSE]); storage.mode(mat) <- "double"; mat[is.na(mat)] <- 0;
+  if(any(grepl("(^|\\|)s__", id))){                                  # MetaPhlAn: species rows only
+    keep <- grepl("\\|s__[^|]*$", id) & !grepl("\\|t__", id);
+    sp <- gsub("_", " ", sub("^.*\\|s__", "", id[keep]));
+    gn <- gsub("_", " ", sub("^.*\\|g__([^|]*)\\|s__.*$", "\\1", id[keep]));
+    mat <- mat[keep, , drop = FALSE];
+  } else if(all(lengths(strsplit(id, "|", fixed = TRUE)) == 8L)){     # Meteor2 MSP lineage
+    p <- strsplit(id, "|", fixed = TRUE);
+    sp <- trimws(vapply(p, `[`, "", 8)); gn <- trimws(vapply(p, `[`, "", 7));
+  } else {
+    sp <- gsub("_", " ", id); gn <- sub(" .*$", "", sp);
+  }
+  nm <- if(level == "Genus") gn else sp;
+  nm[is.na(nm) | !nzchar(nm)] <- "Not_Assigned";
+  mat <- rowsum(mat, nm);
+  tot <- colSums(mat);
+  if(any(tot <= 0)) stop("A sample has no abundance in the species table.", call. = FALSE);
+  sweep(mat, 2, tot, "/");
+}
+
 .m12_rel_table <- function(mbSetObj, level){
   data <- mbSetObj$dataSet$proc.phyobj;
+  if(is.null(phyloseq::access(data, "tax_table"))){
+    comp <- .m12_companion_table(mbSetObj, level);
+    if(!is.null(comp)) return(comp);
+    stop("The data have no taxonomy: Metabolic interactions need a species (taxonomic) table.", call. = FALSE);
+  }
   ranks <- phyloseq::rank_names(data);
   if(!level %in% ranks){
     stop("The data have no ", level, " annotation.", call. = FALSE);

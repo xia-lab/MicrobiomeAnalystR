@@ -51,6 +51,7 @@ Imports:
     qs2,
     lmerTest
 Suggests: 
+    RSpectra,
     ANCOMBC,
     DBI,
     duckdb,

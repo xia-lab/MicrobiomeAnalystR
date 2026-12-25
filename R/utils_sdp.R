@@ -279,8 +279,13 @@ PlotFunctionStack <-function(mbSetObj, summaryplot, functionlvl, abundcal, genei
         exp.fac = metadata
     );
 
-  if(geneidtype == "ec"){
-    AddErrMsg("ECs are not supported for functional profiling!")
+  # the overview groups KEGG orthologs or COGs into higher functions (KEGG metabolism, pathways,
+  # modules, COG categories); other tables have no such grouping here
+  if(!tolower(geneidtype) %in% c("ko", "cog")){
+    what <- switch(tolower(geneidtype), "ec" = "EC numbers", "humann-pathway" = "MetaCyc pathways (HUMAnN)",
+                   "meteor2-modules" = "Meteor2 modules", "this table");
+    AddErrMsg(paste0("The Diversity Overview groups KEGG orthologs (KO) or COGs into higher functions; it is not available for ",
+                     what, ". Single-factor analysis, Species–pathway association and Species contributions work on this table."));
     return(0)
   }
   
