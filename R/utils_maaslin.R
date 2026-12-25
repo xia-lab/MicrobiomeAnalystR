@@ -1077,6 +1077,10 @@ PerformMaaslin3 <- function(mbSetObj, analysis.var, ref = "NA", taxrank = "OTU",
       meta[[modifier]] <- meta[[modifier]] - mean(meta[[modifier]]);   # the tested column's own effect is then read at the average value
     }
   }
+  # a covariate that holds one value in the samples left cannot adjust anything and stops the model matrix with R's own words: it is left out, and the result says so (params$dropped)
+  one.value <- vapply(covariates, function(v) length(unique(meta[[v]][!is.na(meta[[v]])])) < 2L, logical(1));
+  dropped <- covariates[one.value];
+  if (length(dropped)) { covariates <- covariates[!one.value]; vars <- setdiff(vars, dropped); meta <- meta[, setdiff(colnames(meta), dropped), drop = FALSE]; }
   for (v in covariates) meta[[v]] <- if (is.disc(v)) factor(as.character(meta[[v]])) else suppressWarnings(as.numeric(as.character(meta[[v]])));
   # plain names inside the model: a column or feature name with a space or a symbol cannot stand in a formula
   shown <- vars; names(meta) <- c("primary", if (length(modifier)) "second", if (length(covariates)) paste0("adjust_", seq_along(covariates)), if (block != "NA") "block");
@@ -1106,35 +1110,46 @@ PerformMaaslin3 <- function(mbSetObj, analysis.var, ref = "NA", taxrank = "OTU",
   }, error = function(e) { AddErrMsg(paste0("MaAsLin 3 stopped: ", conditionMessage(e))); NULL });
   unlink(out, recursive = TRUE);
   if (is.null(res)) return(0);
-  # the tested column's terms: its own (level or slope) and, with an interaction, the terms that join it with the other column (a name holds a colon)
+  # the tested column's terms: its own (level or slope) and, with an interaction, the terms that join it with the other column. A term is read by the names the model gives
+  # (primary<level> and primary<level>:second<level>, from the levels themselves), never by a colon in a level's name ("Day:1" is a level, not an interaction).
   res <- res[res$metadata == "primary", , drop = FALSE];
   key <- unique(res[, c("feature", "name")]);
   pick <- function(model, col) { r <- res[res$model == model, , drop = FALSE]; r[[col]][match(paste(key$feature, key$name), paste(r$feature, r$name))]; }
   joint <- vapply(seq_len(nrow(key)), function(i) { q <- res$qval_joint[res$feature == key$feature[i] & res$name == key$name[i]]; q <- q[is.finite(q)]; if (length(q)) min(q) else NA_real_; }, numeric(1));
-  is.ix <- grepl(":", key$name, fixed = TRUE);
-  lvl.a <- sub("^primary", "", sub(":.*$", "", key$name));                 # the tested column's level in the term ("" for a slope)
-  lvl.b <- ifelse(is.ix, sub("^[^:]*:second", "", key$name), "");          # the other column's level in an interaction term ("" for a slope)
+  a.lv <- if (discrete) levels(meta$primary)[-1L] else "";
+  b.lv <- if (length(modifier) && inter.disc) levels(meta$second)[-1L] else "";
+  own <- data.frame(name = paste0("primary", a.lv), a = a.lv, b = "", ix = FALSE, stringsAsFactors = FALSE);
+  both <- if (length(modifier)) { g <- expand.grid(a = a.lv, b = b.lv, stringsAsFactors = FALSE); data.frame(name = paste0("primary", g$a, ":second", g$b), a = g$a, b = g$b, ix = TRUE, stringsAsFactors = FALSE) } else own[0L, ];
+  terms.of <- rbind(both, own);                                              # an interaction term first: a main term never reads as one
+  at <- match(key$name, terms.of$name);
+  is.ix <- !is.na(at) & terms.of$ix[at];
+  lvl.a <- ifelse(is.na(at), sub("^primary", "", key$name), terms.of$a[at]);   # the tested column's level in the term ("" for a slope)
+  lvl.b <- ifelse(is.ix, terms.of$b[at], "");                                  # the other column's level in an interaction term ("" for a slope)
   a.says <- if (discrete) { if (nlevels(meta$primary) > 2L) paste0(analysis.var, " (", lvl.a, " vs ", ref, ") effect") else paste0(analysis.var, " effect") } else paste0(analysis.var, " slope");
   b.says <- if (!length(modifier)) "" else if (inter.disc) paste0(" in ", lvl.b, " vs ", inter.base) else paste0(" per unit of ", modifier);
   where.main <- if (!length(modifier)) "" else if (inter.disc) paste0(" in ", inter.base) else paste0(" at the average ", modifier);
   comp <- ifelse(is.ix, paste0(a.says, b.says), paste0(if (discrete) paste0(lvl.a, " vs ", ref) else paste0("per unit of ", analysis.var), where.main));
   shown.fixed <- shown[seq_along(fixed)];                                   # the columns' own names, in the order of the model
   shown.terms <- if (length(modifier)) c(paste(shown.fixed[1L], "*", shown.fixed[2L]), shown.fixed[-(1:2)]) else shown.fixed;
+  # The abundance model's coefficient is the change of the share of a feature, and the shares of all features sum to one: when some features rise, the others fall, so the typical feature
+  # shows a change although nothing changed in it. The test compares each coefficient with the median coefficient of its term over all features (`null_hypothesis` of maaslin3's own result,
+  # the value it used, per term), so the number that agrees with the test is the coefficient minus that median: the change relative to the typical feature. The raw coefficient stays in the table.
+  raw.ab <- pick("abundance", "coef"); med.ab <- pick("abundance", "null_hypothesis");
   rt <- data.frame(Feature = feats[match(key$feature, rownames(x))],
                    Comparison = comp,
-                   Abundance_log2FC = pick("abundance", "coef"), Abundance_SE = pick("abundance", "stderr"), Abundance_P = pick("abundance", "pval_individual"), Abundance_FDR = pick("abundance", "qval_individual"),
+                   Abundance_log2FC_vs_median = raw.ab - med.ab, Abundance_SE = pick("abundance", "stderr"), Abundance_P = pick("abundance", "pval_individual"), Abundance_FDR = pick("abundance", "qval_individual"),
                    Prevalence_logOdds = pick("prevalence", "coef"), Prevalence_SE = pick("prevalence", "stderr"), Prevalence_P = pick("prevalence", "pval_individual"), Prevalence_FDR = pick("prevalence", "qval_individual"),
-                   Joint_FDR = joint, Samples = pick("prevalence", "N"), Detected = pick("prevalence", "N_not_zero"),
+                   Joint_FDR = joint, Samples = pick("prevalence", "N"), Detected = pick("prevalence", "N_not_zero"), Abundance_log2FC_raw = raw.ab,
                    check.names = FALSE, stringsAsFactors = FALSE);
   if (length(modifier)) rt$Term <- ifelse(is.ix, "interaction", "main effect");
   rt <- rt[order(rt$Joint_FDR, rt$Feature), , drop = FALSE]; rownames(rt) <- NULL;
   fast.write(rt, file = "maaslin3_results.csv", row.names = FALSE);
   mbSetObj$analSet$maaslin3 <- list(resTable = rt, sig.count = sum(rt$Joint_FDR < thresh, na.rm = TRUE),
-    params = list(primary = analysis.var, reference = if (discrete) ref else NA, discrete = discrete, covariates = covariates, block = block,
+    params = list(primary = analysis.var, reference = if (discrete) ref else NA, discrete = discrete, covariates = covariates, dropped = dropped, block = block,
                   interaction = if (length(modifier)) c(analysis.var, modifier) else character(0), modifier.reference = inter.base, modifier.discrete = inter.disc,
                   taxrank = taxrank, thresh = thresh, normalization = if (is.norm == "false") "TSS" else "NONE", transform = "LOG",
                   formula = paste("~", paste(c(shown.terms, if (block != "NA") paste0("(1|", block, ")")), collapse = " + ")),
-                  median_reference = suppressWarnings(stats::median(res$null_hypothesis[res$model == "abundance"], na.rm = TRUE)),
+                  median_reference = suppressWarnings(stats::median(res$null_hypothesis[res$model == "abundance"], na.rm = TRUE)),   # (one value per term in the table: its raw coefficient minus it is Abundance_log2FC_vs_median)
                   samples = nrow(meta), features = nrow(x), version = as.character(utils::packageVersion("maaslin3"))));
   return(.set.mbSetObj(mbSetObj));
 }

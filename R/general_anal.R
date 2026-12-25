@@ -2116,7 +2116,7 @@ PerformANCOMBC2 <- function(mbSetObj, analysis.var, is.norm = "false",
 # Shared result handling for the single-factor compositional methods: sorts, writes the CSV,
 # builds the box-plot data and records the analysis under analSet[[method]] / paramSet[[method]].
 .uni_da_finish <- function(mbSetObj, resTable, sigHits, feats, prep, method, label, variable,
-                           shotgunid, p.lvl, fc.thresh, lvl) {
+                           shotgunid, p.lvl, fc.thresh, lvl, block = "NA") {
   taxrank <- prep$taxrank
   resTable <- resTable[complete.cases(resTable), , drop = FALSE]
   sigHits  <- sigHits[match(rownames(resTable), feats)]
@@ -2182,13 +2182,21 @@ PerformANCOMBC2 <- function(mbSetObj, analysis.var, is.norm = "false",
     taxalvl    = taxrank,
     p.lvl      = p.lvl,
     fc.thresh  = fc.thresh,
-    multigroup = (lvl > 2)
+    multigroup = (lvl > 2),
+    block      = block
   )
   return(.set.mbSetObj(mbSetObj))
 }
 
+#'Single-factor LinDA differential abundance test
+#'@description Bias-corrected linear models on the CLR of read counts. `block` names a column of the sample sheet whose
+#'samples belong together (the repeated samples of one subject, the two samples of a pair): it enters the model as a random
+#'intercept, `~ variable + (1|block)`, so that samples of one subject are not counted as independent. "NA" (the default)
+#'fits `~ variable`, as before. A column that is not in the sheet, is the factor itself, or holds no repeated value is not
+#'used; the column used is recorded in paramSet$linda$block ("NA" when none).
+#'With more than two groups the omnibus test is the F test of the groups in a model that has the block as a term.
 PerformLinDAUni <- function(mbSetObj=NA, variable, p.lvl=0.05, shotgunid=NA, taxrank, fc.thresh=0,
-                            ref.grp=NA, comp.grp=NA) {
+                            ref.grp=NA, comp.grp=NA, block="NA") {
   mbSetObj <- .get.mbSetObj(mbSetObj)
   p.lvl <- as.numeric(p.lvl)
   fc.thresh <- as.numeric(fc.thresh)
@@ -2201,7 +2209,17 @@ PerformLinDAUni <- function(mbSetObj=NA, variable, p.lvl=0.05, shotgunid=NA, tax
     return(0)
   }
 
-  linda.res <- .linda_core(data1, meta_lin, formula = paste0("~", variable),
+  # Samples of one subject are not independent: a block column enters as a random intercept.
+  block <- as.character(block)[1]
+  if(is.na(block) || !nzchar(block) || block == "NA" || block == variable || !(block %in% colnames(prep$meta_df))) {
+    block <- "NA"
+  } else {
+    b.val <- as.character(prep$meta_df[colnames(data1), block])
+    if(!any(duplicated(b.val[!is.na(b.val)]))) block <- "NA" else meta_lin[[block]] <- factor(b.val)
+  }
+  b.term <- if(block == "NA") "" else paste0("+(1|", if(make.names(block) == block) block else paste0("`", block, "`"), ")")
+
+  linda.res <- .linda_core(data1, meta_lin, formula = paste0("~", variable, b.term),
                            prev.cut = 0, type = lin.in$type, lib.cut = lin.in$lib.cut, winsor.quan = 0.97)
   vars_out <- linda.res$variables
   feats <- rownames(linda.res$output[[vars_out[1]]])
@@ -2226,7 +2244,13 @@ PerformLinDAUni <- function(mbSetObj=NA, variable, p.lvl=0.05, shotgunid=NA, tax
     logY <- log2(Y)
     W <- t(logY) - colMeans(logY)
     grp <- meta_lin[colnames(Y), variable]
+    blk <- if(block == "NA") NULL else meta_lin[colnames(Y), block]
     fmat <- do.call(rbind, lapply(seq_len(ncol(W)), function(i) {
+      if(!is.null(blk)) {
+        # the F test of the groups once the samples of one block are held together
+        a <- tryCatch(stats::anova(lm(W[, i] ~ blk + grp)), error = function(e) NULL)
+        return(if(is.null(a) || !("grp" %in% rownames(a))) c(NA_real_, NA_real_) else c(a["grp", "F value"], a["grp", "Pr(>F)"]))
+      }
       fit <- lm(W[, i] ~ grp)
       fs <- summary(fit)$fstatistic
       if(is.null(fs)) c(NA_real_, NA_real_) else c(unname(fs[1]),
@@ -2244,7 +2268,7 @@ PerformLinDAUni <- function(mbSetObj=NA, variable, p.lvl=0.05, shotgunid=NA, tax
     )
     sigHits <- !is.na(resTable$FDR) & resTable$FDR < p.lvl
   }
-  .uni_da_finish(mbSetObj, resTable, sigHits, feats, prep, "linda", "LinDA", variable, shotgunid, p.lvl, fc.thresh, lvl)
+  .uni_da_finish(mbSetObj, resTable, sigHits, feats, prep, "linda", "LinDA", variable, shotgunid, p.lvl, fc.thresh, lvl, block = block)
 }
 
 #'Single-factor ANCOM-BC2 differential abundance test
