@@ -997,3 +997,97 @@ PostProcessMaaslin <- function(mbSetObj,analysis.var,comp=NULL, thresh = 0.05,ta
     return(.set.mbSetObj(mbSetObj))
 }
 
+## MaAsLin 3 (Nickols et al. 2026): for every feature, an abundance model (linear, on the samples where the feature is detected) and a
+## prevalence model (logistic, detected or not), with the abundance effects tested against the median effect of all features, which
+## accounts for the table being compositional. One row per feature and comparison in the result.
+##   analysis.var  the sample-sheet column tested; a discrete one is compared with `ref` (each other level against it), a numeric one is a slope
+##   is.norm       "true": the table is read as it stands (relative abundances; no normalization); "false": the counts are scaled to proportions (TSS)
+##   covariates    sample-sheet columns adjusted for; block: a column fitted as a random effect, "NA" for none
+PerformMaaslin3 <- function(mbSetObj, analysis.var, ref = "NA", taxrank = "OTU", is.norm = "false",
+                            covariates = character(0), block = "NA", thresh = 0.05) {
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  if (!requireNamespace("maaslin3", quietly = TRUE)) {
+    AddErrMsg("The R package maaslin3 is not installed.");
+    return(0);
+  }
+  thresh <- as.numeric(thresh);
+  covariates <- as.character(covariates); covariates <- covariates[!is.na(covariates) & nzchar(covariates) & covariates != "NA"];
+  if (mbSetObj$module.type == "sdp") taxrank <- "OTU";
+  objs <- ov_qs_read(if (is.norm == "false") "phyloseq_prenorm_objs.qs" else "phyloseq_objs.qs");
+  tab <- if (taxrank == "OTU") objs$count_tables$OTU else objs$count_tables[[taxrank]];
+  if (is.null(tab)) { AddErrMsg(paste0("There is no table at the level ", taxrank, ".")); return(0); }
+  tab <- as.matrix(as.data.frame(tab, check.names = FALSE));
+
+  meta <- mbSetObj$dataSet$sample_data;
+  meta <- if (inherits(meta, "sample_data")) methods::as(meta, "data.frame") else as.data.frame(meta);
+  vars <- c(analysis.var, covariates, if (block != "NA") block);
+  if (anyDuplicated(vars) || !all(vars %in% colnames(meta))) {
+    AddErrMsg("The tested column, the covariates and the blocking factor must be different columns of the sample sheet.");
+    return(0);
+  }
+  ids <- intersect(colnames(tab), rownames(meta));
+  meta <- meta[ids, vars, drop = FALSE];
+  meta <- meta[stats::complete.cases(meta), , drop = FALSE];
+  types <- mbSetObj$dataSet$meta.types;
+  is.disc <- function(v) { t <- unname(types[v]); if (length(t) == 1L && !is.na(t)) t == "disc" else !is.numeric(meta[[v]]); }
+  discrete <- is.disc(analysis.var);
+  if (discrete) {
+    lv <- sort(unique(as.character(meta[[analysis.var]])));
+    if (is.na(ref) || !ref %in% lv) ref <- lv[1];
+    meta[[analysis.var]] <- factor(as.character(meta[[analysis.var]]), levels = c(ref, setdiff(lv, ref)));
+    if (nlevels(meta[[analysis.var]]) < 2L || any(table(meta[[analysis.var]]) < 2L)) {
+      AddErrMsg("At least two samples are needed in each group."); return(0);
+    }
+  } else {
+    meta[[analysis.var]] <- suppressWarnings(as.numeric(as.character(meta[[analysis.var]])));
+    meta <- meta[is.finite(meta[[analysis.var]]), , drop = FALSE];
+    if (length(unique(meta[[analysis.var]])) < 2L) { AddErrMsg("The tested column must vary."); return(0); }
+  }
+  for (v in covariates) meta[[v]] <- if (is.disc(v)) factor(as.character(meta[[v]])) else suppressWarnings(as.numeric(as.character(meta[[v]])));
+  # plain names inside the model: a column or feature name with a space or a symbol cannot stand in a formula
+  shown <- vars; names(meta) <- c("primary", if (length(covariates)) paste0("adjust_", seq_along(covariates)), if (block != "NA") "block");
+  fixed <- setdiff(names(meta), "block");
+  if ("block" %in% names(meta)) meta$block <- factor(as.character(meta$block));
+  mm <- stats::model.matrix(stats::reformulate(fixed), meta);
+  if (qr(mm)$rank < ncol(mm) || nrow(mm) <= ncol(mm)) {
+    AddErrMsg("The design cannot be fitted: a covariate repeats the groups, or there are too few samples."); return(0);
+  }
+  form <- paste("~", paste(c(fixed, if ("block" %in% names(meta)) "(1|block)"), collapse = " + "));
+
+  x <- tab[, rownames(meta), drop = FALSE];
+  x <- x[rowSums(x > 0, na.rm = TRUE) > 0, , drop = FALSE];
+  if (any(!is.finite(x)) || any(x < 0)) { AddErrMsg("MaAsLin 3 needs abundances of zero or more; this table holds negative or missing values."); return(0); }
+  feats <- rownames(x); rownames(x) <- paste0("feature_", seq_len(nrow(x)));
+  out <- tempfile("maaslin3_");
+  set.seed(1L);
+  res <- tryCatch({
+    suppressWarnings(suppressMessages(utils::capture.output(
+      maaslin3::maaslin3(input_data = as.data.frame(t(x)), input_metadata = meta, output = out, formula = form,
+                         normalization = if (is.norm == "false") "TSS" else "NONE", transform = "LOG",
+                         median_comparison_abundance = TRUE, median_comparison_prevalence = FALSE,
+                         max_significance = thresh, plot_summary_plot = FALSE, plot_associations = FALSE,
+                         save_models = FALSE, cores = 1L, verbosity = "ERROR"))));
+    utils::read.delim(file.path(out, "all_results.tsv"), check.names = FALSE, stringsAsFactors = FALSE);
+  }, error = function(e) { AddErrMsg(paste0("MaAsLin 3 stopped: ", conditionMessage(e))); NULL });
+  unlink(out, recursive = TRUE);
+  if (is.null(res)) return(0);
+  res <- res[res$metadata == "primary", , drop = FALSE];
+  key <- unique(res[, c("feature", "value")]);
+  pick <- function(model, col) { r <- res[res$model == model, , drop = FALSE]; r[[col]][match(paste(key$feature, key$value), paste(r$feature, r$value))]; }
+  joint <- vapply(seq_len(nrow(key)), function(i) { q <- res$qval_joint[res$feature == key$feature[i] & res$value == key$value[i]]; q <- q[is.finite(q)]; if (length(q)) min(q) else NA_real_; }, numeric(1));
+  rt <- data.frame(Feature = feats[match(key$feature, rownames(x))],
+                   Comparison = if (discrete) paste0(key$value, " vs ", ref) else analysis.var,
+                   Abundance_log2FC = pick("abundance", "coef"), Abundance_SE = pick("abundance", "stderr"), Abundance_P = pick("abundance", "pval_individual"), Abundance_FDR = pick("abundance", "qval_individual"),
+                   Prevalence_logOdds = pick("prevalence", "coef"), Prevalence_SE = pick("prevalence", "stderr"), Prevalence_P = pick("prevalence", "pval_individual"), Prevalence_FDR = pick("prevalence", "qval_individual"),
+                   Joint_FDR = joint, Samples = pick("prevalence", "N"), Detected = pick("prevalence", "N_not_zero"),
+                   check.names = FALSE, stringsAsFactors = FALSE);
+  rt <- rt[order(rt$Joint_FDR, rt$Feature), , drop = FALSE]; rownames(rt) <- NULL;
+  fast.write(rt, file = "maaslin3_results.csv", row.names = FALSE);
+  mbSetObj$analSet$maaslin3 <- list(resTable = rt, sig.count = sum(rt$Joint_FDR < thresh, na.rm = TRUE),
+    params = list(primary = analysis.var, reference = if (discrete) ref else NA, discrete = discrete, covariates = covariates, block = block,
+                  taxrank = taxrank, thresh = thresh, normalization = if (is.norm == "false") "TSS" else "NONE", transform = "LOG",
+                  formula = paste("~", paste(c(shown[seq_along(fixed)], if (block != "NA") paste0("(1|", block, ")")), collapse = " + ")),
+                  median_reference = suppressWarnings(stats::median(res$null_hypothesis[res$model == "abundance"], na.rm = TRUE)),
+                  samples = nrow(meta), features = nrow(x), version = as.character(utils::packageVersion("maaslin3"))));
+  return(.set.mbSetObj(mbSetObj));
+}
