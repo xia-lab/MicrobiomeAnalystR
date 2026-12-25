@@ -111,7 +111,32 @@ MMPSetOmicsType <- function(mbSetObj = NA, omics){
   if(any(is.infinite(mat))) stop("The ", what, " table has infinite values.", call. = FALSE);
   attr(mat, "dropped") <- sum(!keep);
   attr(mat, "unannotated") <- .mmp_unannotated_share(do.call(cbind, vals), keep, raw.id);
+  attr(mat, "strat") <- .mmp_strat_rows(do.call(cbind, vals), raw.id, smpl, type);
   mat;
+}
+
+# Species-stratified rows ("K00001|g__Genus.s__species", as HUMAnN writes them) of a table, kept for the species
+# analysis: a matrix with one row per feature and species (rows without any value above zero left out), attr
+# "feature" and "taxon". The "unclassified" stratum (abundance HUMAnN could not assign to a species) is kept as its
+# own taxon. NULL when the table has no such rows.
+.mmp_strat_rows <- function(vals, raw.id, smpl, type){
+  st <- grepl("|", raw.id, fixed = TRUE);
+  if(!any(st)) return(NULL);
+  feat <- .mmp_id_clean(sub("\\|.*$", "", raw.id[st]));
+  tax <- trimws(sub("^[^|]*\\|", "", raw.id[st]));
+  ok <- nzchar(tax) & (if(identical(type, "ko")) grepl("^K[0-9]{5}$", feat) else nzchar(feat));
+  if(!any(ok)) return(NULL);
+  v <- vals[st, , drop = FALSE][ok, , drop = FALSE]; v[is.na(v) | v < 0] <- 0;
+  feat <- feat[ok]; tax <- tax[ok];
+  pos <- rowSums(v) > 0;
+  if(!any(pos)) return(NULL);
+  v <- v[pos, , drop = FALSE]; feat <- feat[pos]; tax <- tax[pos];
+  key <- paste(feat, tax, sep = "|");
+  if(anyDuplicated(key)) v <- rowsum(v, key, reorder = FALSE) else rownames(v) <- key;
+  key <- rownames(v);
+  dimnames(v) <- list(key, smpl);
+  attr(v, "feature") <- sub("\\|.*$", "", key); attr(v, "taxon") <- sub("^[^|]*\\|", "", key);
+  v;
 }
 
 # Share of each sample's abundance in community-level rows without a KO id (UNMAPPED, UNGROUPED, gene families
@@ -159,6 +184,7 @@ MMPReadExpression <- function(mbSetObj = NA, fileName, omics, normalized = FALSE
   mbSetObj$dataSet$mmp.idtype.expr <- attr(mat, "idtype"); attr(mat, "idtype") <- NULL;
   mbSetObj$dataSet$mmp.names.expr <- attr(mat, "names.given"); attr(mat, "names.given") <- NULL;
   mbSetObj$dataSet$unann.expr <- if(normalized) NULL else attr(mat, "unannotated"); attr(mat, "unannotated") <- NULL;
+  mbSetObj$dataSet$mmp.strat.expr <- if(normalized) NULL else attr(mat, "strat"); attr(mat, "strat") <- NULL;
   mbSetObj$micOmics <- omics;
   mbSetObj$micDataType <- "ko";
   mbSetObj$dataSet$name <- basename(fileName);
@@ -169,8 +195,9 @@ MMPReadExpression <- function(mbSetObj = NA, fileName, omics, normalized = FALSE
   mbSetObj$dataSet$is.normalized <- if(normalized) "true" else "false";
   mbSetObj$dataSet$n.dropped.expr <- dropped;
   current.msg <<- paste0("A total of ", ncol(mat), " samples and ", nrow(mat), " ", .mmp_id_label(mbSetObj$dataSet$mmp.idtype.expr, TRUE), " are present.");
+  if(!is.null(mbSetObj$dataSet$mmp.strat.expr)) current.msg <<- paste0(current.msg, " Species rows (", nrow(mbSetObj$dataSet$mmp.strat.expr), ") are kept for the species analysis.");
   mbSetObj$dataSet$read.msg <- current.msg;
-  mbSetObj$analSet$mmp.expr <- NULL;
+  mbSetObj$analSet$mmp.expr <- NULL; mbSetObj$analSet$mmp.species <- NULL;
   return(.set.mbSetObj(mbSetObj));
 }
 
@@ -187,8 +214,33 @@ MMPReadGeneTable <- function(mbSetObj = NA, fileName){
   mbSetObj$dataSet$mmp.idtype.gene <- attr(mat, "idtype"); attr(mat, "idtype") <- NULL;
   mbSetObj$dataSet$mmp.names.gene <- attr(mat, "names.given"); attr(mat, "names.given") <- NULL;
   mbSetObj$dataSet$unann.gene <- attr(mat, "unannotated"); attr(mat, "unannotated") <- NULL;
+  mbSetObj$dataSet$mmp.strat.gene <- attr(mat, "strat"); attr(mat, "strat") <- NULL;
   mbSetObj$dataSet$mmp.gene <- mat;
-  mbSetObj$analSet$mmp.expr <- NULL;
+  mbSetObj$analSet$mmp.expr <- NULL; mbSetObj$analSet$mmp.species <- NULL;
+  return(.set.mbSetObj(mbSetObj));
+}
+
+#' Read an optional species-stratified table ("K00001|g__Genus.s__species" rows, as HUMAnN writes them) for the
+#' expression or the metagenome layer, when the main tables hold community rows only
+#' @param layer "expr" (metatranscriptome or metaproteome) or "gene" (metagenome)
+MMPReadStratTable <- function(mbSetObj = NA, fileName, layer = "expr"){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  what <- if(identical(layer, "gene")) "metagenome" else "expression";
+  st <- tryCatch({
+    dat <- .readDataTable(fileName);
+    if(inherits(dat, "try-error") || is.null(dim(dat)) || ncol(dat) < 2) stop("The species-stratified ", what, " table could not be read.", call. = FALSE);
+    raw.id <- trimws(as.character(dat[[1]])); raw.id[is.na(raw.id)] <- "";
+    vals <- sapply(dat[-1], function(x) suppressWarnings(as.numeric(x)));
+    if(is.null(dim(vals))) vals <- matrix(vals, nrow = nrow(dat));
+    type <- if(identical(layer, "gene")) mbSetObj$dataSet$mmp.idtype.gene else mbSetObj$dataSet$mmp.idtype.expr;
+    x <- .mmp_strat_rows(vals, raw.id, colnames(dat)[-1], if(is.null(type)) .mmp_id_detect(.mmp_id_clean(sub("\\|.*$", "", raw.id))) else type);
+    if(is.null(x)) stop("No rows of the form feature|species (for example K00001|g__Bacteroides.s__Bacteroides_ovatus) were found in the ", what, " table.", call. = FALSE);
+    x;
+  }, error = function(e){ AddErrMsg(conditionMessage(e)); stop(conditionMessage(e), call. = FALSE); });
+  if(identical(layer, "gene")) mbSetObj$dataSet$mmp.strat.gene <- st else mbSetObj$dataSet$mmp.strat.expr <- st;
+  current.msg <<- paste0("Species-stratified ", what, " table: ", length(unique(attr(st, "feature"))), " features in ",
+                         length(unique(attr(st, "taxon"))), " species, ", ncol(st), " samples.");
+  mbSetObj$analSet$mmp.species <- NULL;
   return(.set.mbSetObj(mbSetObj));
 }
 
@@ -321,7 +373,8 @@ MMPNormalizeProteome <- function(mbSetObj = NA, method = "median", autoScale = F
   if(mean(varies) >= 0.5) "fixed" else "mean";
 }
 .mmp_block_label <- c(cor = "correlation within blocks (limma duplicateCorrelation)", fixed = "within blocks (block as a fixed effect)",
-                      mean = "block means (samples of one block averaged)", none = "none");
+                      mean = "block means (samples of one block averaged)",
+                      meancor = "block means per group, with the correlation within blocks (limma duplicateCorrelation)", none = "none");
 .mmp_block_means <- function(mat, meta, x, bl){
   lv <- unique(as.character(bl)); idx <- split(seq_along(bl), factor(as.character(bl), levels = lv));
   m <- vapply(idx, function(i) rowMeans(mat[, i, drop = FALSE], na.rm = TRUE), numeric(nrow(mat)));
@@ -360,8 +413,25 @@ MMPNormalizeProteome <- function(mbSetObj = NA, method = "median", autoScale = F
     mat <- mat[, known, drop = FALSE]; meta <- meta[known, , drop = FALSE]; x <- x[known];
     bl <- factor(as.character(meta[[block]])); bmode <- .mmp_block_mode(x, bl);
     if(bmode == "mean"){
-      a <- .mmp_block_means(mat, meta, x, bl); k <- if(disc) a$x %in% c(0, 1) else rep(TRUE, length(a$x));   # blocks in both groups are left out
-      mat <- a$mat[, k, drop = FALSE]; meta <- a$meta[k, , drop = FALSE]; x <- a$x[k];
+      if(disc){
+        # the samples of one block in one group are averaged; a block seen in both groups keeps one mean per group, and
+        # when that leaves at most 200 means the within-block correlation is estimated on them (limma duplicateCorrelation)
+        key <- paste(as.character(bl), x, sep = "\r");
+        a <- .mmp_block_means(mat, meta, x, factor(key, levels = unique(key)));
+        mat <- a$mat; meta <- a$meta; x <- a$x; bl <- factor(sub("\r.*$", "", colnames(mat)));
+        colnames(mat) <- rownames(meta) <- make.unique(as.character(bl));
+        if(anyDuplicated(as.character(bl))){
+          if(ncol(mat) <= .mmp_block_max){
+            bmode <- "meancor";
+          }else{   # too many means for the correlation: blocks seen in both groups are left out
+            k <- !as.character(bl) %in% as.character(bl)[duplicated(as.character(bl))];
+            mat <- mat[, k, drop = FALSE]; meta <- meta[k, , drop = FALSE]; x <- x[k]; bl <- droplevels(bl[k]);
+          }
+        }
+      }else{
+        a <- .mmp_block_means(mat, meta, x, bl);
+        mat <- a$mat; meta <- a$meta; x <- a$x;
+      }
     }
   }
   if(ncol(mat) < 2 * min.n) stop("Too few samples for the comparison.", call. = FALSE);
@@ -390,7 +460,7 @@ MMPNormalizeProteome <- function(mbSetObj = NA, method = "median", autoScale = F
   tested <- if(disc) n1 >= min.n & n0 >= min.n else n1 >= 2 * min.n;
   if(sum(tested) < 2) stop("Fewer than two KOs have at least ", min.n, " values in each group.", call. = FALSE);
   y <- mat[tested, , drop = FALSE];
-  if(bmode == "cor"){
+  if(bmode %in% c("cor", "meancor")){
     if(all(table(bl) == 1)) stop("The blocking factor ", block, " has no level with two samples of this comparison.", call. = FALSE);
     cr <- .mmp_block_cor(y, design, bl);
     if(!is.finite(cr)) stop("The within-", block, " correlation could not be estimated.", call. = FALSE);
@@ -468,10 +538,13 @@ MMPCompareProteome <- function(mbSetObj = NA, plvl = 0.05){
 # denominator, which would turn missing coverage into high expression.
 # Features detected in fewer than this share of samples, in either table, are left out (prevalence filter)
 .mmp_min_prev <- 0.1;
-.mmp_expr_ratio <- function(expr, gene, omics, normalized){
+# g.tot, e.tot: totals to take shares of (default: the column sums of the tables); offset: per-sample centring to use
+# instead of the median over features (the species analysis takes both from the community tables).
+# strict: a ratio only where the transcript was detected too (species rows; MTXmodel's strict rule), not from the filled value
+.mmp_expr_ratio <- function(expr, gene, omics, normalized, g.tot = NULL, e.tot = NULL, offset = NULL, strict = FALSE){
   smp <- intersect(colnames(expr), colnames(gene));
   kos <- intersect(rownames(expr), rownames(gene));
-  g.sum <- colSums(gene[, smp, drop = FALSE]);
+  g.sum <- if(is.null(g.tot)) colSums(gene[, smp, drop = FALSE]) else g.tot[smp];
   if(any(g.sum <= 0)) stop("Samples without any metagenome reads: ", paste(smp[g.sum <= 0], collapse = ", "), call. = FALSE);
   g <- sweep(gene[kos, smp, drop = FALSE], 2, g.sum, "/");
   g[g <= 0] <- NA;
@@ -484,7 +557,7 @@ MMPCompareProteome <- function(mbSetObj = NA, plvl = 0.05){
     E <- .mmp_protein_log2(e0, FALSE);
     detected <- !is.na(E);
   }else{
-    e.sum <- colSums(e0);
+    e.sum <- if(is.null(e.tot)) colSums(e0) else e.tot[smp];
     if(any(e.sum <= 0)) stop("Samples without any metatranscriptome reads: ", paste(smp[e.sum <= 0], collapse = ", "), call. = FALSE);
     e <- sweep(e0, 2, e.sum, "/");
     detected <- e > 0;
@@ -506,11 +579,14 @@ MMPCompareProteome <- function(mbSetObj = NA, plvl = 0.05){
   both <- E - G;
   both[!detected] <- NA;       # the median is taken over KOs measured in both tables, not over filled-in values
   n.both <- colSums(!is.na(both));
-  if(any(n.both < 10)) stop("Fewer than 10 KOs are detected in both tables in: ", paste(utils::head(smp[n.both < 10], 5), collapse = ", "),
+  if(is.null(offset) && any(n.both < 10)) stop("Fewer than 10 KOs are detected in both tables in: ", paste(utils::head(smp[n.both < 10], 5), collapse = ", "),
                             ". Remove these samples.", call. = FALSE);
   E.raw <- E;                  # log2 shares before the median normalization, for the covariate model
-  E <- sweep(E, 2, apply(both, 2, stats::median, na.rm = TRUE), "-");
-  list(expr = E, gene = G, ratio = E - G, expr.raw = E.raw, expr.without.gene = rowSums(detected & no.gene), detected = detected, n.rare = n.rare);
+  off <- if(is.null(offset)) apply(both, 2, stats::median, na.rm = TRUE) else offset[smp];
+  E <- sweep(E, 2, off, "-");
+  ratio <- E - G;
+  if(strict) ratio[!detected] <- NA;
+  list(offset = off, totals = list(gene = g.sum, expr = if(exists("e.sum", inherits = FALSE)) e.sum else NULL), expr = E, gene = G, ratio = ratio, expr.raw = E.raw, expr.without.gene = rowSums(detected & no.gene), detected = detected, n.rare = n.rare);
 }
 
 .mmp_expr_need <- function(mbSetObj){
@@ -763,13 +839,28 @@ MMPExprFactors <- function(mbSetObj = NA){
   md <- .mmp_expr_meta(mbSetObj);
   disc <- mbSetObj$dataSet$meta_info$disc.inx;
   nms <- if(is.null(names(disc))) colnames(md) else intersect(colnames(md), names(disc)[disc]);
+  # text columns with empty cells (the sample data keeps complete columns only): samples without a value sit out
+  extra <- setdiff(colnames(.mmp_expr_meta_all(mbSetObj)), colnames(md));
+  extra <- extra[vapply(extra, function(n) is.null(.mmp_gradient(.mmp_expr_meta_all(mbSetObj)[[n]])), logical(1))];
+  nms <- c(nms, extra);
+  md <- .mmp_meta_with(mbSetObj, md, nms);
   ok <- vapply(nms, function(n) sum(table(md[[n]]) >= 3) >= 2, logical(1));
   if(!any(ok)) stop("No metadata column has two groups of at least three matched samples.", call. = FALSE);
   nms[ok];
 }
 
+# The metadata with these columns added from the full upload when the sample data dropped them (empty cells as NA)
+.mmp_meta_with <- function(mbSetObj, md, vars){
+  vars <- setdiff(vars[nzchar(vars) & vars != "NA"], colnames(md));
+  if(!length(vars)) return(md);
+  raw <- .mmp_expr_meta_all(mbSetObj);
+  for(v in intersect(vars, colnames(raw))){ z <- as.character(raw[rownames(md), v]); z[.mmp_missing(z)] <- NA; md[[v]] <- z; }
+  md;
+}
+
 MMPExprGroups <- function(mbSetObj = NA, var){
-  tb <- table(.mmp_expr_meta(.get.mbSetObj(mbSetObj))[[var]]);
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  tb <- table(.mmp_meta_with(mbSetObj, .mmp_expr_meta(mbSetObj), var)[[var]]);
   names(tb)[tb >= 3];
 }
 
@@ -792,7 +883,7 @@ MMPExprColumns <- function(mbSetObj = NA) colnames(.mmp_expr_meta(.get.mbSetObj(
 # Benjamini-Hochberg FDR. Samples where the gene is not detected are left out. A blocking factor enters as a fixed effect.
 .mmp_cov_model <- function(r, fit, meta, block){
   des <- attr(fit, "fit")$design; y0 <- attr(fit, "y"); smp <- colnames(y0); kos <- rownames(fit);
-  if(attr(fit, "block.mode") == "mean") stop("The covariate model is not available when blocks are averaged (more than 200 samples with a blocking factor constant within blocks).", call. = FALSE);
+  if(attr(fit, "block.mode") %in% c("mean", "meancor")) stop("The covariate model is not available when blocks are averaged (more than 200 samples with a blocking factor constant within blocks).", call. = FALSE);
   if(!is.null(block) && !block %in% c("NA", "")){
     bl <- factor(as.character(meta[smp, block]));
     des <- .mmp_full_rank(cbind(des, stats::model.matrix(~ bl)[, -1, drop = FALSE]));
@@ -833,7 +924,7 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
   if(var %in% c(covars, block) || block %in% covars) stop("The comparison, the covariates and the blocking factor must be different columns.", call. = FALSE);
   if(!is.finite(plvl) || plvl <= 0 || plvl > 1) stop("The FDR cutoff must be between 0 and 1.", call. = FALSE);
   min.n <- max(3L, as.integer(min.n));
-  md <- .mmp_expr_meta(mbSetObj);
+  md <- .mmp_meta_with(mbSetObj, .mmp_expr_meta(mbSetObj), var);
   smp <- rownames(md);
   normalized <- .is.normalized.input(mbSetObj);
   r <- .mmp_expr_ratio(mbSetObj$dataSet$data.orig[, smp, drop = FALSE], mbSetObj$dataSet$mmp.gene[, smp, drop = FALSE],
@@ -870,7 +961,7 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
   delta <- round(max(log2(1.2), if(is.finite(rd)) rd else 0), 2);
   robust <- if(model == "ratio") .mmp_treat(fit, delta, plvl) else rep("", nrow(fit));   # treat needs the limma fit
   prev <- .mmp_expr_prevalence(r, g, comp, ref, plvl);
-  mean.in <- function(m, grp) rowMeans(m[kos, g == grp, drop = FALSE], na.rm = TRUE);
+  mean.in <- function(m, grp) rowMeans(m[kos, which(g == grp), drop = FALSE], na.rm = TRUE);
   res <- data.frame(KO = kos, Name = .mmp_ko_names(kos, mbSetObj),
                     ratio.comp = mean.in(r$ratio, comp), ratio.ref = mean.in(r$ratio, ref),
                     expr.diff = mean.in(r$expr, comp) - mean.in(r$expr, ref),
@@ -1167,7 +1258,7 @@ MMPExprTrend <- function(mbSetObj = NA, var, shape = "linear", covars = characte
   "Buffered" = "Gene abundance and expression per copy change in opposite directions, and total expression stays the same.",
   "Indeterminate" = "Total expression changes, but neither gene abundance nor expression per copy does on its own.",
   "No change" = "No significant change in gene abundance, expression per copy or total expression.",
-  "Not tested" = "Too few samples with a ratio in a group for the tests; listed because it is expressed in clearly more samples of one group.",
+  "Not tested" = "Too few samples with a ratio in a group for the tests; listed because it is expressed in more samples of one group.",
   "Carriers change" = "Gene abundance changes along the gradient; expression per copy does not.",
   "Use per copy changes" = "Expression per gene copy changes along the gradient; gene abundance does not.",
   "Carriers and use per copy change" = "Both gene abundance and expression per copy change along the gradient.");
@@ -1198,11 +1289,11 @@ MMPExprTrend <- function(mbSetObj = NA, var, shape = "linear", covars = characte
   out;
 }
 
-# Expressed in clearly more samples of one group: Fisher's test on the samples with expression detected, FDR over all
-# shared KOs, and at least 30 percentage points apart. Whether the gene is present in both groups tells a function
+# Expressed in more samples of one group: Fisher's test on the samples with expression detected, FDR over all
+# shared features (no effect-size cutoff). Whether the gene is present in both groups tells a function
 # switched on in the same carriers from one that arrived with new carriers.
 .mmp_expr_prevalence <- function(r, g, comp, ref, plvl){
-  ic <- g == comp; ir <- g == ref;
+  ic <- !is.na(g) & g == comp; ir <- !is.na(g) & g == ref;
   det <- r$detected; gene <- !is.na(r$gene);
   ec <- rowSums(det[, ic, drop = FALSE]); er <- rowSums(det[, ir, drop = FALSE]);
   gc <- rowSums(gene[, ic, drop = FALSE]); gr <- rowSums(gene[, ir, drop = FALSE]);
@@ -1308,7 +1399,7 @@ MMPExprTrend <- function(mbSetObj = NA, var, shape = "linear", covars = characte
     }
     rq <- q(rr); gq <- q(gg); eq <- q(ee);
     cls <- if(curve) .mmp_expr_class_curve(gq, rq, eq, plvl) else .mmp_expr_class(d(gg), gq, d(rr), rq, d(ee), eq, plvl);
-    nm <- cols[[cn]]$names[ids];
+    nm <- unname(cols[[cn]]$names[ids]);   # unname: set ids without a name would give NA row names
     out[[cn]] <- data.frame(Collection = cn, Set = ids, Name = ifelse(is.na(nm), "", nm), Features = lengths(idx),
                             Per_copy_log2FC = round(med("ratio.fc"), 3), Per_copy_FDR = signif(rq, 3),
                             Gene_log2FC = round(med("gene.fc"), 3), Gene_FDR = signif(gq, 3),
@@ -1360,7 +1451,9 @@ MMPExprSetClassTable <- function(mbSetObj = NA, collection = "all"){
 #' Number of KOs in each class, with what the class means
 MMPExprClassTable <- function(mbSetObj = NA){
   x <- .mmp_expr_result(.get.mbSetObj(mbSetObj));
-  n <- table(factor(x$res$Class, levels = names(.mmp_expr_classes)));
+  lv <- names(.mmp_expr_classes);
+  if(identical(x$shape, "curve")) lv <- c(.mmp_curve_classes, setdiff(lv, .mmp_curve_classes));   # curve classes first, in their order
+  n <- table(factor(x$res$Class, levels = lv));
   d <- data.frame(class = names(n), n = as.character(as.integer(n)), meaning = unname(.mmp_expr_classes[names(n)]), stringsAsFactors = FALSE);
   d[d$n != "0" | d$class == "No change", , drop = FALSE];   # only the classes that occur
 }
@@ -1405,8 +1498,9 @@ MMPPlotExpr <- function(mbSetObj = NA, imgName, format = "png", dpi = 72, labels
   trend <- identical(x$design, "trend");
   curve <- trend && identical(x$shape, "curve");
   lv <- if(curve) .mmp_curve_classes else setdiff(names(.mmp_expr_classes), c("Not tested", .mmp_curve_classes[1:3]));
-  pal <- if(curve) c("#E69F00", "#D55E00", "#CC79A7", "#7F7F7F", "grey82")
-         else c("#E69F00", "#F0C987", "#D55E00", "#0072B2", "#CC79A7", "#009E73", "#56B4E9", "#7F7F7F", "grey82");
+  # one hue per mechanism: carriers green, use per copy vermillion (dark = more, light = fewer); combinations their own
+  pal <- if(curve) c("#1B7837", "#D55E00", "#CC79A7", "#7F7F7F", "grey85")
+         else c("#1B7837", "#A6DBA0", "#D55E00", "#F4A582", "#CC79A7", "#6A3D9A", "#56B4E9", "#7F7F7F", "grey85");
   d$call <- factor(d$Class, levels = lv);
   d <- d[order(d$call == "No change", decreasing = TRUE), ];
   ch <- d[d$call != "No change", , drop = FALSE];
@@ -1475,4 +1569,221 @@ MMPUndetectedPercent <- function(mbSetObj = NA){
   mbSetObj <- .get.mbSetObj(mbSetObj);
   m <- mbSetObj$dataSet$data.orig;
   round(100 * mean(is.na(.mmp_protein_log2(m, .is.normalized.input(mbSetObj)))), 1);
+}
+
+######################### species: who drives a change, and how many species do it #########################
+# With species-stratified tables (rows "K00001|g__Genus.s__species", as HUMAnN writes them) for both the expression
+# and the metagenome layer.
+# Who drives it: each species stratum of a feature is a feature of its own, with the three tests of the community page
+# (gene abundance = carriers of that species, transcript per gene copy within the species, total transcript), the same
+# limma design and the same classes. This is the species-stratified RNA/DNA ratio of Lloyd-Price et al. (2019) and of
+# MTXmodel (Zhang et al. 2021), which tests stratified features with the "strict" rule: a sample counts only when the
+# species has both DNA and transcript of the feature. Shares are of the community tables' totals and the per-sample
+# centring is the community one, so species and community log2FC are on one scale.
+# How many species do it: per feature and sample, the effective number of contributing species (Hill 1973, order 2:
+# 1 / sum p^2 over species shares), from the metagenome (potential) and from the transcripts (realized). As in
+# Franzosa et al. (2018): the unclassified stratum is left out and the shares renormalised, and a feature more than 25%
+# unclassified in more than 25% of samples is not summarised. Each is compared between groups with limma on log2.
+
+.mmp_unclassified <- "^unclassified$|^unknown$|^NA$";
+.mmp_strat_need <- function(mbSetObj){
+  .mmp_expr_need(mbSetObj);
+  if(is.null(mbSetObj$dataSet$mmp.strat.expr) || is.null(mbSetObj$dataSet$mmp.strat.gene)){
+    stop("This analysis needs species-stratified tables (rows such as K00001|g__Bacteroides.s__Bacteroides_ovatus) for both the expression and the metagenome layer.", call. = FALSE);
+  }
+}
+# The strata of both layers on common keys and samples (a stratum missing in one layer is zero there)
+.mmp_strat_pair <- function(mbSetObj, smp){
+  se <- mbSetObj$dataSet$mmp.strat.expr; sg <- mbSetObj$dataSet$mmp.strat.gene;
+  smp <- Reduce(intersect, list(smp, colnames(se), colnames(sg)));
+  if(length(smp) < 6) stop("Fewer than 6 samples are in both species-stratified tables and the metadata.", call. = FALSE);
+  keys <- union(rownames(se), rownames(sg));
+  fill <- function(m){ out <- matrix(0, length(keys), length(smp), dimnames = list(keys, smp)); k <- intersect(keys, rownames(m)); out[k, ] <- m[k, smp, drop = FALSE]; out };
+  list(expr = fill(se), gene = fill(sg), smp = smp, feature = sub("\\|.*$", "", keys), taxon = sub("^[^|]*\\|", "", keys));
+}
+
+#' Which layers have species-stratified rows: text for the page ("" when none)
+MMPExprStratStatus <- function(mbSetObj = NA){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  d <- function(m) if(is.null(m)) "" else paste0(length(unique(attr(m, "feature"))), " features in ",
+                                                 sum(!grepl(.mmp_unclassified, unique(attr(m, "taxon")), ignore.case = TRUE)), " species, ", ncol(m), " samples");
+  c(expr = d(mbSetObj$dataSet$mmp.strat.expr), gene = d(mbSetObj$dataSet$mmp.strat.gene));
+}
+
+#' Who drives it: per-species gene abundance, transcript per gene copy and total transcript, between two groups
+MMPExprSpecies <- function(mbSetObj = NA, var, comp, ref, covars = character(), block = "NA", min.n = 3L, plvl = 0.05){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  .mmp_strat_need(mbSetObj);
+  if(identical(comp, ref)) stop("Choose two different groups.", call. = FALSE);
+  covars <- setdiff(covars[nzchar(covars)], "NA");
+  min.n <- max(3L, as.integer(min.n));
+  md <- .mmp_meta_with(mbSetObj, .mmp_expr_meta(mbSetObj), var);
+  normalized <- .is.normalized.input(mbSetObj);
+  if(normalized) stop("The species analysis needs expression on its original scale (counts, RPK, CPM), not log-transformed.", call. = FALSE);
+  # community shares and centring, so species values are on the community scale
+  cr <- .mmp_expr_ratio(mbSetObj$dataSet$data.orig[, rownames(md), drop = FALSE], mbSetObj$dataSet$mmp.gene[, rownames(md), drop = FALSE],
+                        mbSetObj$micOmics, FALSE);
+  sp <- .mmp_strat_pair(mbSetObj, rownames(md));
+  md <- md[sp$smp, , drop = FALSE];
+  r <- .mmp_expr_ratio(sp$expr, sp$gene, mbSetObj$micOmics, FALSE, g.tot = cr$totals$gene, e.tot = cr$totals$expr, offset = cr$offset, strict = TRUE);
+  num <- names(mbSetObj$dataSet$meta_info$cont.inx)[mbSetObj$dataSet$meta_info$cont.inx];
+  num <- if(is.null(num)) character() else num;
+  vary <- apply(r$ratio, 1, function(x) isTRUE(stats::var(x, na.rm = TRUE) > 0));
+  if(sum(vary) < 2) stop("Fewer than two species strata have a ratio that varies between samples.", call. = FALSE);
+  fit <- .mmp_limma(r$ratio[vary, , drop = FALSE], md, var, comp, ref, TRUE, covars, num, block, min.n);
+  keys <- rownames(fit);
+  part <- function(m){
+    f <- tryCatch(.mmp_limma(m[keys, , drop = FALSE], md, var, comp, ref, TRUE, covars, num, block, min.n), error = function(e) NULL);
+    out <- data.frame(Log2FC = rep(NA_real_, length(keys)), FDR = NA_real_, row.names = keys);
+    if(!is.null(f)) out[rownames(f), ] <- data.frame(f$Log2FC, f$FDR);
+    out;
+  }
+  gfit <- part(r$gene); efit <- part(r$expr);
+  cls <- .mmp_expr_class(gfit$Log2FC, gfit$FDR, fit$Log2FC, fit$FDR, efit$Log2FC, efit$FDR, plvl);
+  feat <- sub("\\|.*$", "", keys); tax <- sub("^[^|]*\\|", "", keys);
+  # share of the feature's transcripts and genes in each stratum (all samples), to rank species within a feature
+  share <- function(m){ s <- rowSums(m); f <- sub("\\|.*$", "", names(s)); tot <- tapply(s, f, sum); stats::setNames(as.vector(s / tot[f]), names(s)) };
+  e.sh <- share(sp$expr); g.sh <- share(sp$gene);
+  res <- data.frame(Feature = feat, Name = .mmp_ko_names(feat, mbSetObj), Species = .mmp_taxon_label(tax), Taxon = tax,
+                    Transcript_share = round(100 * e.sh[keys], 1), Gene_share = round(100 * g.sh[keys], 1),
+                    Class = cls, Gene_log2FC = round(gfit$Log2FC, 3), Gene_FDR = signif(gfit$FDR, 3),
+                    Per_copy_log2FC = round(fit$Log2FC, 3), Per_copy_FDR = signif(fit$FDR, 3),
+                    Transcript_log2FC = round(efit$Log2FC, 3), Transcript_FDR = signif(efit$FDR, 3),
+                    n.comp = fit$n.comp, n.ref = fit$n.ref, stringsAsFactors = FALSE);
+  res <- res[order(fit$P_value), , drop = FALSE]; rownames(res) <- NULL;
+  # strata left out by the strict rule: transcripts of the feature in the species without its gene in that sample
+  no.dna <- rowSums(sp$expr > 0 & sp$gene <= 0);
+  red <- .mmp_species_redundancy(sp, md, var, comp, ref, covars, num, block, min.n, plvl, mbSetObj);
+  out <- res; out$Taxon <- NULL;
+  names(out) <- c("Feature", "Name", "Species", "Share of the feature's transcripts (%)", "Share of the feature's genes (%)", "Class",
+                  "Gene abundance log2FC", "Gene abundance FDR", "Per-copy log2FC (transcript/gene)", "Per-copy FDR",
+                  "Transcript log2FC", "Transcript FDR", paste0("Samples with a ratio (", comp, ")"), paste0("Samples with a ratio (", ref, ")"));
+  utils::write.csv(out, "expression_species.csv", row.names = FALSE);
+  if(!is.null(red)) utils::write.csv(red$table, "expression_species_redundancy.csv", row.names = FALSE) else unlink("expression_species_redundancy.csv");
+  uncl <- grepl(.mmp_unclassified, sp$taxon, ignore.case = TRUE);
+  pct.uncl <- function(m) round(100 * sum(m[uncl, ]) / max(sum(m), 1e-12), 1);
+  mbSetObj$analSet$mmp.species <- list(res = res, red = red, var = var, comp = comp, ref = ref, group = md[[var]], plvl = plvl,
+                                       sp = sp, r = r, omics = mbSetObj$micOmics, block.mode = attr(fit, "block.mode"));
+  .set.mbSetObj(mbSetObj);
+  sig <- res$Class != "No change";
+  c(strata = nrow(sp$expr), features = length(unique(sp$feature)), species = length(unique(sp$taxon[!uncl])), tested = nrow(res),
+    rare = r$n.rare, changed = sum(sig), carriers = sum(res$Class %in% c("More carriers", "Fewer carriers")),
+    percopy = sum(res$Class %in% c("More use per copy", "Less use per copy")),
+    both = sum(res$Class %in% c("Carriers and use per copy", "Opposing", "Buffered")),
+    indet = sum(res$Class == "Indeterminate"),
+    no.dna = sum(no.dna > 0), uncl.expr = pct.uncl(sp$expr), uncl.gene = pct.uncl(sp$gene),
+    red.tested = if(is.null(red)) 0 else nrow(red$table), red.excluded = if(is.null(red)) 0 else red$excluded,
+    red.pot = if(is.null(red)) 0 else sum(red$table$Potential_FDR < plvl, na.rm = TRUE),
+    red.real = if(is.null(red)) 0 else sum(red$table$Realized_FDR < plvl, na.rm = TRUE),
+    blocking = .mmp_block_label[[attr(fit, "block.mode")]]);
+}
+
+# "g__Bacteroides.s__Bacteroides_ovatus" -> "Bacteroides ovatus"; other labels as given
+.mmp_taxon_label <- function(tax){
+  out <- ifelse(grepl("s__", tax), sub("^.*s__", "", tax), sub("^.*g__", "", tax));
+  gsub("_", " ", out);
+}
+
+# Effective number of contributing species (Hill number of order 2) per feature and sample
+.mmp_hill2 <- function(m, feature){
+  idx <- split(seq_len(nrow(m)), feature);
+  out <- t(vapply(idx, function(i){
+    v <- m[i, , drop = FALSE]; tot <- colSums(v);
+    p <- sweep(v, 2, ifelse(tot > 0, tot, NA), "/");
+    1 / colSums(p^2);
+  }, numeric(ncol(m))));
+  if(ncol(m) == 1) out <- t(out);
+  dimnames(out) <- list(names(idx), colnames(m));
+  out;
+}
+
+.mmp_species_redundancy <- function(sp, md, var, comp, ref, covars, num, block, min.n, plvl, mbSetObj){
+  uncl <- grepl(.mmp_unclassified, sp$taxon, ignore.case = TRUE);
+  # Franzosa et al. 2018: leave out a feature more than 25% unclassified (metagenome) in more than 25% of samples
+  tot <- rowsum(sp$gene, sp$feature); un <- rowsum(sp$gene * uncl, sp$feature);
+  frac <- un / ifelse(tot > 0, tot, NA);
+  bad <- rowMeans(frac > 0.25, na.rm = TRUE) > 0.25;
+  bad[is.na(bad)] <- TRUE;
+  keep <- !uncl & !sp$feature %in% rownames(tot)[bad];
+  if(sum(keep) < 2) return(NULL);
+  f <- sp$feature[keep];
+  hp <- .mmp_hill2(sp$gene[keep, , drop = FALSE], f); hr <- .mmp_hill2(sp$expr[keep, , drop = FALSE], f);
+  n.sp <- tapply(rowSums(sp$gene[keep, , drop = FALSE]) > 0, f, sum);   # species with gene copies of the feature
+  ok <- rownames(hp)[n.sp[rownames(hp)] >= 2];      # a single carrier has nothing to compare
+  if(length(ok) < 2) return(NULL);
+  test <- function(h){
+    y <- log2(h[ok, , drop = FALSE]); y[!is.finite(y)] <- NA;
+    vary <- apply(y, 1, function(x) isTRUE(stats::var(x, na.rm = TRUE) > 0));
+    out <- data.frame(Log2FC = rep(NA_real_, length(ok)), FDR = NA_real_, row.names = ok);
+    f <- tryCatch(.mmp_limma(y[vary, , drop = FALSE], md, var, comp, ref, TRUE, covars, num, block, min.n), error = function(e) NULL);
+    if(!is.null(f)) out[rownames(f), ] <- data.frame(f$Log2FC, f$FDR);
+    out;
+  };
+  tp <- test(hp); tr <- test(hr);
+  g <- md[[var]];
+  mean.in <- function(h, grp) rowMeans(h[ok, which(g == grp), drop = FALSE], na.rm = TRUE);
+  tab <- data.frame(Feature = ok, Name = .mmp_ko_names(ok, mbSetObj), Species_with_gene = as.integer(n.sp[ok]),
+                    Potential_comp = round(mean.in(hp, comp), 2), Potential_ref = round(mean.in(hp, ref), 2),
+                    Potential_log2FC = round(tp$Log2FC, 3), Potential_FDR = signif(tp$FDR, 3),
+                    Realized_comp = round(mean.in(hr, comp), 2), Realized_ref = round(mean.in(hr, ref), 2),
+                    Realized_log2FC = round(tr$Log2FC, 3), Realized_FDR = signif(tr$FDR, 3),
+                    Realized_of_potential = round(rowMeans(hr[ok, , drop = FALSE] / hp[ok, , drop = FALSE], na.rm = TRUE), 2),
+                    stringsAsFactors = FALSE);
+  tab <- tab[order(pmin(tab$Potential_FDR, tab$Realized_FDR), na.last = TRUE), , drop = FALSE]; rownames(tab) <- NULL;
+  list(table = tab, excluded = sum(bad), hill = list(potential = hp[ok, , drop = FALSE], realized = hr[ok, , drop = FALSE]));
+}
+
+#' The species table, as text, for the page
+MMPExprSpeciesTable <- function(mbSetObj = NA, n = 1000L, feature = ""){
+  x <- .get.mbSetObj(mbSetObj)$analSet$mmp.species;
+  if(is.null(x)) stop("Run the species analysis first.", call. = FALSE);
+  d <- x$res; if(nzchar(feature)) d <- d[d$Feature == feature, , drop = FALSE];
+  d <- utils::head(d, n);
+  f <- function(v) ifelse(is.na(v), "", formatC(v, format = "f", digits = 2));
+  p <- function(v) ifelse(is.na(v), "", format(signif(v, 3), trim = TRUE));
+  data.frame(ko = d$Feature, name = d$Name, species = d$Species, eshare = as.character(d$Transcript_share), gshare = as.character(d$Gene_share),
+             class = d$Class, gfc = f(d$Gene_log2FC), gfdr = p(d$Gene_FDR), fc = f(d$Per_copy_log2FC), fdr = p(d$Per_copy_FDR),
+             efc = f(d$Transcript_log2FC), efdr = p(d$Transcript_FDR), n = paste0(d$n.comp, " / ", d$n.ref), stringsAsFactors = FALSE);
+}
+
+#' The redundancy table, as text, for the page
+MMPExprRedundancyTable <- function(mbSetObj = NA, n = 1000L){
+  x <- .get.mbSetObj(mbSetObj)$analSet$mmp.species;
+  if(is.null(x) || is.null(x$red)) return(data.frame(ko = character(), name = character(), nsp = character(), pot = character(), potfdr = character(),
+                                                     real = character(), realfdr = character(), ratio = character(), stringsAsFactors = FALSE));
+  d <- utils::head(x$red$table, n);
+  p <- function(v) ifelse(is.na(v), "", format(signif(v, 3), trim = TRUE));
+  data.frame(ko = d$Feature, name = d$Name, nsp = as.character(d$Species_with_gene),
+             pot = paste0(d$Potential_comp, " / ", d$Potential_ref), potfdr = p(d$Potential_FDR),
+             real = paste0(d$Realized_comp, " / ", d$Realized_ref), realfdr = p(d$Realized_FDR),
+             ratio = ifelse(is.finite(d$Realized_of_potential), as.character(d$Realized_of_potential), ""), stringsAsFactors = FALSE);
+}
+
+#' One feature: mean share of its genes and transcripts by species in each group (top species, the rest pooled)
+MMPPlotSpeciesFeature <- function(mbSetObj = NA, feature, imgName, format = "png", dpi = 72, top = 8L){
+  x <- .get.mbSetObj(mbSetObj)$analSet$mmp.species;
+  if(is.null(x)) stop("Run the species analysis first.", call. = FALSE);
+  sp <- x$sp; i <- which(sp$feature == feature);
+  if(!length(i)) stop(feature, " has no species-stratified rows.", call. = FALSE);
+  g <- x$group; lab <- .mmp_taxon_label(sp$taxon[i]);
+  one <- function(m, layer){
+    v <- m[i, , drop = FALSE]; p <- sweep(v, 2, ifelse(colSums(v) > 0, colSums(v), NA), "/");
+    do.call(rbind, lapply(c(x$ref, x$comp), function(grp) data.frame(layer = layer, group = grp, species = lab,
+                                                                     share = rowMeans(p[, which(g == grp), drop = FALSE], na.rm = TRUE))));
+  };
+  d <- rbind(one(sp$gene, "Genes (metagenome)"), one(sp$expr, if(identical(x$omics, "metaproteome")) "Protein" else "Transcripts"));
+  d$share[is.na(d$share)] <- 0;
+  rank <- names(sort(tapply(d$share, d$species, sum), decreasing = TRUE));
+  top.sp <- setdiff(rank, "unclassified")[seq_len(min(top, sum(rank != "unclassified")))];
+  d$species <- ifelse(d$species %in% top.sp | d$species == "unclassified", d$species, "Other species");
+  d <- stats::aggregate(share ~ layer + group + species, d, sum);
+  d$species <- factor(d$species, levels = c(top.sp, "Other species", "unclassified"));
+  d$group <- factor(d$group, levels = c(x$ref, x$comp));
+  pal <- c(grDevices::hcl.colors(length(top.sp), "Dark 3"), "grey70", "grey88");
+  ttl <- paste(feature, .mmp_ko_names(feature, NULL));
+  plt <- ggplot2::ggplot(d, ggplot2::aes(x = group, y = 100 * share, fill = species)) + ggplot2::geom_col(width = 0.7) +
+    ggplot2::facet_wrap(~ layer) + ggplot2::scale_fill_manual(values = stats::setNames(pal, levels(d$species)), drop = FALSE) +
+    ggplot2::labs(x = NULL, y = "Mean share of the feature (%)", fill = "Species", title = ttl) + ggplot2::theme_bw(base_size = 11);
+  .mmp_device(imgName, format, dpi, 8, 4.5); print(plt); grDevices::dev.off();
+  invisible(imgName);
 }
