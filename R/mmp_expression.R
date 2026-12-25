@@ -40,20 +40,47 @@ MMPSetOmicsType <- function(mbSetObj = NA, omics){
 
 ######################### reading #########################
 
-# KO table of a data frame as read (first column the KO ids): a numeric matrix with the values as uploaded.
-# Accepts "K00001", "ko:K00001" and "K00001: name". Rows that are not a community-level KO (UNMAPPED, UNGROUPED,
-# per-species "K00001|g__..." rows) are left out and counted.
+# The kind of feature id in the first column, decided by the community-level rows: KEGG Orthology (ko), EC number
+# (ec), CAZy family (cazy) or anything else the two tables share (other: UniRef, eggNOG, Pfam, CARD, MAG genes...).
+.mmp_id_types <- c(ko = "KO", ec = "EC number", cazy = "CAZy family", other = "feature");
+.mmp_unassigned <- "^(UNMAPPED|UNGROUPED|UNINTEGRATED|UNCLASSIFIED|UNKNOWN|NA|-)$";
+.mmp_id_clean <- function(raw.id){
+  raw.id[is.na(raw.id)] <- "";
+  id <- sub("^(ko|ec|kegg):", "", raw.id, ignore.case = TRUE);
+  # HUMAnN and others append ": name"; ids with a colon of their own (ARO:3000001, GO:0008150) are kept whole
+  trimws(sub(":\\s.*$", "", id));
+}
+.mmp_id_detect <- function(id){
+  id <- id[nzchar(id) & !grepl("|", id, fixed = TRUE) & !grepl(.mmp_unassigned, id, ignore.case = TRUE)];
+  if(!length(id)) return("other");
+  f <- function(re) mean(grepl(re, id));
+  if(f("^K[0-9]{5}$") >= 0.5) return("ko");
+  if(f("^[1-7]\\.([0-9]+|-)\\.([0-9]+|-)\\.(n?[0-9]+|-)$") >= 0.5) return("ec");
+  if(f("^(GH|GT|PL|CE|AA|CBM)[0-9]+(_[0-9]+)?$") >= 0.5) return("cazy");
+  "other";
+}
+.mmp_id_label <- function(type, plural = FALSE){
+  l <- .mmp_id_types[[if(is.null(type)) "ko" else type]];
+  if(plural) paste0(l, "s") else l;
+}
+
+# Feature table of a data frame as read (first column the feature ids): a numeric matrix with the values as uploaded.
+# KO ids may be written "K00001", "ko:K00001" or "K00001: name". Rows that are not a community-level feature (UNMAPPED,
+# UNGROUPED, per-species "K00001|g__..." rows) are left out and counted. attr "idtype" is the kind of id, attr "names"
+# the names given after the ids, if any.
 .mmp_ko_matrix <- function(dat, what){
   if(inherits(dat, "try-error") || is.null(dim(dat)) || nrow(dat) == 0 || ncol(dat) < 2){
-    stop("The ", what, " table could not be read. The first column holds the KO ids and each other column a sample.", call. = FALSE);
+    stop("The ", what, " table could not be read. The first column holds the feature ids (KO, EC, CAZy or any id both tables share) and each other column a sample.", call. = FALSE);
   }
-  raw.id <- trimws(as.character(dat[[1]]));
-  id <- sub("^ko:", "", raw.id, ignore.case = TRUE);
-  id <- sub("^(K[0-9]{5}):.*$", "\\1", id);
-  keep <- grepl("^K[0-9]{5}$", id);
+  raw.id <- trimws(as.character(dat[[1]])); raw.id[is.na(raw.id)] <- "";
+  id <- .mmp_id_clean(raw.id);
+  type <- .mmp_id_detect(id);
+  keep <- switch(type, ko = grepl("^K[0-9]{5}$", id),
+                 nzchar(id) & !grepl("|", raw.id, fixed = TRUE) & !grepl(.mmp_unassigned, id, ignore.case = TRUE));
   if(!any(keep)){
-    stop("No KO ids (for example K00001) were found in the first column of the ", what, " table.", call. = FALSE);
+    stop("No feature ids were found in the first column of the ", what, " table.", call. = FALSE);
   }
+  given <- ifelse(grepl(":\\s", raw.id), trimws(sub("^.*?:\\s", "", raw.id, perl = TRUE)), "");
   smpl <- colnames(dat)[-1];
   if(anyDuplicated(smpl)){
     stop("Duplicate sample names in the ", what, " table: ", paste(unique(smpl[duplicated(smpl)]), collapse = ", "), call. = FALSE);
@@ -77,8 +104,10 @@ MMPSetOmicsType <- function(mbSetObj = NA, omics){
   mat <- mat[keep, , drop = FALSE];
   if(anyDuplicated(rownames(mat))){
     d <- unique(rownames(mat)[duplicated(rownames(mat))]);
-    stop("Each KO must have one row in the ", what, " table. Repeated: ", paste(utils::head(d, 5), collapse = ", "), call. = FALSE);
+    stop("Each ", .mmp_id_label(type), " must have one row in the ", what, " table. Repeated: ", paste(utils::head(d, 5), collapse = ", "), call. = FALSE);
   }
+  attr(mat, "idtype") <- type;
+  nm <- given[keep]; names(nm) <- id[keep]; attr(mat, "names.given") <- nm[nzchar(nm)];
   if(any(is.infinite(mat))) stop("The ", what, " table has infinite values.", call. = FALSE);
   attr(mat, "dropped") <- sum(!keep);
   attr(mat, "unannotated") <- .mmp_unannotated_share(do.call(cbind, vals), keep, raw.id);
@@ -127,6 +156,8 @@ MMPReadExpression <- function(mbSetObj = NA, fileName, omics, normalized = FALSE
   }, error = function(e){ AddErrMsg(conditionMessage(e)); NULL; });
   if(is.null(mat)) return(0);
   dropped <- attr(mat, "dropped"); attr(mat, "dropped") <- NULL;
+  mbSetObj$dataSet$mmp.idtype.expr <- attr(mat, "idtype"); attr(mat, "idtype") <- NULL;
+  mbSetObj$dataSet$mmp.names.expr <- attr(mat, "names.given"); attr(mat, "names.given") <- NULL;
   mbSetObj$dataSet$unann.expr <- if(normalized) NULL else attr(mat, "unannotated"); attr(mat, "unannotated") <- NULL;
   mbSetObj$micOmics <- omics;
   mbSetObj$micDataType <- "ko";
@@ -137,7 +168,7 @@ MMPReadExpression <- function(mbSetObj = NA, fileName, omics, normalized = FALSE
   mbSetObj$dataSet$gene.id <- "ko";
   mbSetObj$dataSet$is.normalized <- if(normalized) "true" else "false";
   mbSetObj$dataSet$n.dropped.expr <- dropped;
-  current.msg <<- paste0("A total of ", ncol(mat), " samples and ", nrow(mat), " KOs are present.");
+  current.msg <<- paste0("A total of ", ncol(mat), " samples and ", nrow(mat), " ", .mmp_id_label(mbSetObj$dataSet$mmp.idtype.expr, TRUE), " are present.");
   mbSetObj$dataSet$read.msg <- current.msg;
   mbSetObj$analSet$mmp.expr <- NULL;
   return(.set.mbSetObj(mbSetObj));
@@ -153,6 +184,8 @@ MMPReadGeneTable <- function(mbSetObj = NA, fileName){
   }, error = function(e){ AddErrMsg(conditionMessage(e)); NULL; });
   if(is.null(mat)) return(0);
   mbSetObj$dataSet$n.dropped.gene <- attr(mat, "dropped"); attr(mat, "dropped") <- NULL;
+  mbSetObj$dataSet$mmp.idtype.gene <- attr(mat, "idtype"); attr(mat, "idtype") <- NULL;
+  mbSetObj$dataSet$mmp.names.gene <- attr(mat, "names.given"); attr(mat, "names.given") <- NULL;
   mbSetObj$dataSet$unann.gene <- attr(mat, "unannotated"); attr(mat, "unannotated") <- NULL;
   mbSetObj$dataSet$mmp.gene <- mat;
   mbSetObj$analSet$mmp.expr <- NULL;
@@ -426,7 +459,21 @@ MMPCompareProteome <- function(mbSetObj = NA, plvl = 0.05){
   if(!.mmp_is_expression(mbSetObj) || is.null(mbSetObj$dataSet$data.orig)) stop("Upload a metatranscriptome or metaproteome KO table first.", call. = FALSE);
   if(is.null(mbSetObj$dataSet$mmp.gene)) stop("Upload the metagenome KO table of the same samples first.", call. = FALSE);
   if(is.null(mbSetObj$dataSet$sample_data)) stop("Upload the metadata first.", call. = FALSE);
+  te <- .mmp_idtype(mbSetObj, "expr"); tg <- .mmp_idtype(mbSetObj, "gene");
+  if(te != tg) stop("The expression table has ", .mmp_id_label(te), " ids and the metagenome table ", .mmp_id_label(tg),
+                    " ids. Both tables must use the same kind of id.", call. = FALSE);
   invisible(TRUE);
+}
+
+# kind of feature id of a table ("ko" for a table read before ids other than KO were accepted)
+.mmp_idtype <- function(mbSetObj, which = "expr"){
+  x <- mbSetObj$dataSet[[paste0("mmp.idtype.", which)]];
+  if(is.null(x)) "ko" else x;
+}
+
+#' Kind of feature id of the expression table: ko, ec, cazy or other
+MMPExprIdType <- function(mbSetObj = NA){
+  .mmp_idtype(.get.mbSetObj(mbSetObj), "expr");
 }
 
 # metadata as text, one row per sample that is in the two tables and the metadata
@@ -470,7 +517,7 @@ MMPExprIntegrity <- function(mbSetObj = NA){
   }
   ref <- .mmp_reference(mbSetObj, md);
   sw <- .mmp_sample_pairs(mbSetObj, md);
-  out <- c(out, swap_own_best = paste0(round(100 * sw$own.best), "%"), swap_informative = as.character(sw$informative),
+  out <- c(out, id_type = .mmp_idtype(mbSetObj), id_label = .mmp_id_label(.mmp_idtype(mbSetObj)), swap_own_best = paste0(round(100 * sw$own.best), "%"), swap_informative = as.character(sw$informative),
            swap_pairs = nrow(sw$pairs), ref_reliable = as.character(ref$reliable), ref_steady = ref$steady);
   c(out, ref_hk_found = paste0(ref$n.hk, " of ", length(.mmp_ref_housekeeping)), ref_ribo_found = paste0(ref$n.ribo, " of ", length(.mmp_ref_ribosomal)),
     ref_samples = sum(is.finite(ref$table$Housekeeping_offset)),
@@ -549,7 +596,7 @@ MMPExprReferenceByFactor <- function(mbSetObj = NA){
   .mmp_expr_need(mbSetObj);
   md <- .mmp_expr_meta(mbSetObj);
   ref <- .mmp_reference(mbSetObj, md); tab <- ref$table;
-  fac <- tryCatch(MMPExprFactors(mbSetObj), error = function(e) character());
+  fac <- if(.mmp_idtype(mbSetObj) == "ko") tryCatch(MMPExprFactors(mbSetObj), error = function(e) character()) else character();
   rows <- lapply(fac, function(f){
     g <- md[[f]]; ok <- is.finite(tab$Housekeeping_offset) & !is.na(g);
     tb <- table(g[ok]); lv <- names(tb)[tb >= 3];
@@ -669,10 +716,14 @@ MMPExprGroups <- function(mbSetObj = NA, var){
 #' Metadata columns that can be covariates or a blocking factor
 MMPExprColumns <- function(mbSetObj = NA) colnames(.mmp_expr_meta(.get.mbSetObj(mbSetObj)));
 
-.mmp_ko_names <- function(kos){
-  dic <- tryCatch(.read.microbiomeanalyst.lib.rds("ko_dic.rds", "ko"), error = function(e) NULL);
-  if(is.null(dic) || !all(c("KO", "Name") %in% colnames(dic))) return(rep("", length(kos)));
-  nm <- as.character(dic$Name)[match(kos, dic$KO)];
+.mmp_ko_names <- function(kos, mbSetObj = NULL){
+  given <- if(is.list(mbSetObj)) c(mbSetObj$dataSet$mmp.names.expr, mbSetObj$dataSet$mmp.names.gene) else NULL;
+  nm <- rep(NA_character_, length(kos));
+  if(is.null(mbSetObj) || .mmp_idtype(mbSetObj) == "ko"){
+    dic <- tryCatch(.read.microbiomeanalyst.lib.rds("ko_dic.rds", "ko"), error = function(e) NULL);
+    if(!is.null(dic) && all(c("KO", "Name") %in% colnames(dic))) nm <- as.character(dic$Name)[match(kos, dic$KO)];
+  }
+  if(length(given)){ g <- given[kos]; nm[is.na(nm) & !is.na(g)] <- g[is.na(nm) & !is.na(g)]; }
   ifelse(is.na(nm), "", nm);
 }
 
@@ -703,8 +754,8 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
   # the two parts of the change, tested with the same design: gene abundance (carriers) and total expression
   part <- function(m){
     f <- tryCatch(.mmp_limma(m[kos, , drop = FALSE], md, var, comp, ref, TRUE, covars, num, block, min.n), error = function(e) NULL);
-    out <- data.frame(Log2FC = rep(NA_real_, length(kos)), FDR = NA_real_, row.names = kos);
-    if(!is.null(f)) out[rownames(f), ] <- f[, c("Log2FC", "FDR")];
+    out <- data.frame(Log2FC = rep(NA_real_, length(kos)), FDR = NA_real_, t = NA_real_, row.names = kos);
+    if(!is.null(f)) out[rownames(f), ] <- data.frame(f$Log2FC, f$FDR, f$Log2FC / f$St.Error);
     out;
   }
   gfit <- part(r$gene); efit <- part(r$expr);
@@ -719,7 +770,7 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
   robust <- ifelse(fit$FDR < plvl, ifelse(q.shift < plvl, "yes", "no"), "");
   prev <- .mmp_expr_prevalence(r, g, comp, ref, plvl);
   mean.in <- function(m, grp) rowMeans(m[kos, g == grp, drop = FALSE], na.rm = TRUE);
-  res <- data.frame(KO = kos, Name = .mmp_ko_names(kos),
+  res <- data.frame(KO = kos, Name = .mmp_ko_names(kos, mbSetObj),
                     ratio.comp = mean.in(r$ratio, comp), ratio.ref = mean.in(r$ratio, ref),
                     expr.diff = mean.in(r$expr, comp) - mean.in(r$expr, ref),
                     gene.diff = mean.in(r$gene, comp) - mean.in(r$gene, ref),
@@ -732,7 +783,7 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
   extra <- prev[prev$label != "" & !prev$KO %in% kos, , drop = FALSE];
   if(nrow(extra)){
     add <- res[rep(NA_integer_, nrow(extra)), , drop = FALSE];
-    add$KO <- extra$KO; add$Name <- .mmp_ko_names(extra$KO); add$Class <- "Not tested"; add$Prevalence <- extra$label;
+    add$KO <- extra$KO; add$Name <- .mmp_ko_names(extra$KO, mbSetObj); add$Class <- "Not tested"; add$Prevalence <- extra$label;
     add$expr.without.gene <- r$expr.without.gene[extra$KO];
     res <- rbind(res, add);
   }
@@ -746,14 +797,19 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
                   "Expression log2FC (limma)", "Expression FDR", "Class", "Expressed in", paste0("Per-copy change robust to a global shift of ", delta, " log2"));
   utils::write.csv(out, "expression_vs_gene.csv", row.names = FALSE);
   utils::write.csv(data.frame(KO = rownames(r$ratio), signif(r$ratio, 6), check.names = FALSE), "expression_gene_log2ratio.csv", row.names = FALSE);
-  mbSetObj$analSet$mmp.expr <- list(res = res, r = r, var = var, comp = comp, ref = ref, covars = covars, block = block, group = g,
+  tstat <- data.frame(ratio = fit$Log2FC / fit$St.Error, gene = gfit$t, expr = efit$t, ratio.fc = fit$Log2FC, gene.fc = gfit$Log2FC,
+                      expr.fc = efit$Log2FC, row.names = kos);
+  sets <- tryCatch(.mmp_expr_sets(tstat, .mmp_idtype(mbSetObj), plvl), error = function(e) NULL);
+  if(!is.null(sets)) utils::write.csv(sets, "expression_sets.csv", row.names = FALSE);
+  mbSetObj$analSet$mmp.expr <- list(res = res, r = r, var = var, comp = comp, ref = ref, covars = covars, block = block, group = g, sets = sets,
                                     plvl = plvl, omics = mbSetObj$micOmics);
   .set.mbSetObj(mbSetObj);
   sig <- !is.na(res$FDR) & res$FDR < plvl;
   n.tested <- sum(res$Class != "Not tested");
   c(shared = nrow(r$ratio), tested = n.tested, untested = nrow(r$ratio) - n.tested, up = sum(sig & res$Log2FC > 0, na.rm = TRUE),
     down = sum(sig & res$Log2FC < 0, na.rm = TRUE), switched = sum(res$Prevalence != "", na.rm = TRUE),
-    robust = sum(res$Robust == "yes", na.rm = TRUE), delta = round(delta, 2));
+    robust = sum(res$Robust == "yes", na.rm = TRUE), delta = round(delta, 2),
+    sets = if(is.null(sets)) 0 else nrow(sets), sets.sig = if(is.null(sets)) 0 else sum(sets$Class != "No change"));
 }
 
 # The classes, from three tests with the same design: gene abundance (carriers), expression per gene copy, and total
@@ -806,6 +862,114 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
   how <- ifelse(pg < plvl, "with its carriers", "gene in both groups");
   data.frame(KO = rownames(det), label = ifelse(flag, paste0(where, " samples (", ec, "/", nc, " vs ", er, "/", nr, "; ", how, ")"), ""),
              stringsAsFactors = FALSE);
+}
+
+######################### modules and pathways #########################
+
+# Collections of features to roll the per-feature tests up to: KEGG modules and pathways for KO ids (pathways of
+# organismal systems and human diseases left out), EC sub-subclasses and subclasses for EC numbers, CAZy classes and
+# families (subfamilies joined) for CAZy. Other ids have none.
+.mmp_set_collections <- function(type, ids){
+  if(type == "ko"){
+    m <- .read.microbiomeanalyst.lib.rds("ko_modules.rds", "ko"); p <- .read.microbiomeanalyst.lib.rds("ko_pathways.rds", "ko");
+    mods <- do.call(c, unname(m$sets)); pw <- do.call(c, unname(p$sets[c("Metabolism", "Genetic Information Processing",
+                                                                   "Environmental Information Processing", "Cellular Processes")]));
+    return(list(Module = list(sets = mods, names = unlist(m$term)), Pathway = list(sets = pw, names = unlist(p$term))));
+  }
+  grp <- function(key, label){ k <- split(ids, key); k <- k[!is.na(names(k)) & nzchar(names(k))];
+                               list(sets = k, names = stats::setNames(label(names(k)), names(k))) }
+  if(type == "ec"){
+    lv <- strsplit(ids, ".", fixed = TRUE);
+    sub3 <- vapply(lv, function(x) if(length(x) == 4 && x[3] != "-") paste(x[1:3], collapse = ".") else NA_character_, "");
+    sub2 <- vapply(lv, function(x) if(length(x) == 4 && x[2] != "-") paste(x[1:2], collapse = ".") else NA_character_, "");
+    return(list("EC sub-subclass" = grp(sub3, function(k) paste0("EC ", k, ".-")),
+                "EC subclass" = grp(sub2, function(k) paste0("EC ", k, ".-.-"))));
+  }
+  if(type == "cazy"){
+    cls <- c(GH = "Glycoside hydrolases", GT = "Glycosyltransferases", PL = "Polysaccharide lyases", CE = "Carbohydrate esterases",
+             AA = "Auxiliary activities", CBM = "Carbohydrate-binding modules");
+    return(list("CAZy class" = grp(sub("[0-9].*$", "", ids), function(k) unname(cls[k])),
+                "CAZy family" = grp(sub("_[0-9]+$", "", ids), function(k) k)));
+  }
+  list();
+}
+
+# Each set tested as a whole on the moderated t statistics of its features (limma::cameraPR, which allows for
+# correlation between the features of a set), for each of the three fits. The set's class then follows the same rules
+# as a single feature's, from the direction (mean t) and FDR of each fit.
+.mmp_set_cor <- 0.05;
+.mmp_set_min <- 5L;
+.mmp_expr_sets <- function(tstat, type, plvl){
+  cols <- .mmp_set_collections(type, rownames(tstat));
+  if(!length(cols)) return(NULL);
+  out <- list();
+  for(cn in names(cols)){
+    idx <- lapply(cols[[cn]]$sets, function(k) which(rownames(tstat) %in% k));
+    idx <- idx[lengths(idx) >= .mmp_set_min];
+    idx <- idx[!duplicated(lapply(idx, sort))];             # complexes listed under several names are kept once
+    if(!length(idx)) next;
+    cam <- function(col){
+      v <- tstat[[col]]; ok <- is.finite(v);
+      ix <- lapply(idx, function(i) which(which(ok) %in% i));
+      ix <- ix[lengths(ix) >= 2];
+      r <- tryCatch(limma::cameraPR(v[ok], ix, inter.gene.cor = .mmp_set_cor, sort = FALSE), error = function(e) NULL);
+      if(is.null(r) || !length(ix)) return(data.frame(id = character(), dir = numeric(), p = numeric()));   # that fit failed: its FDR is NA
+      data.frame(id = names(ix), dir = ifelse(r$Direction == "Up", 1, -1), p = r$PValue, stringsAsFactors = FALSE);
+    }
+    rr <- cam("ratio"); gg <- cam("gene"); ee <- cam("expr");
+    ids <- names(idx);
+    q <- function(x){ v <- x$p[match(ids, x$id)]; stats::p.adjust(v, "fdr") };
+    d <- function(x) x$dir[match(ids, x$id)];
+    med <- function(col) vapply(idx, function(i) stats::median(tstat[[col]][i], na.rm = TRUE), 0);
+    rq <- q(rr); gq <- q(gg); eq <- q(ee);
+    cls <- .mmp_expr_class(d(gg), gq, d(rr), rq, d(ee), eq, plvl);
+    nm <- cols[[cn]]$names[ids];
+    out[[cn]] <- data.frame(Collection = cn, Set = ids, Name = ifelse(is.na(nm), "", nm), Features = lengths(idx),
+                            Per_copy_log2FC = round(med("ratio.fc"), 3), Per_copy_FDR = signif(rq, 3),
+                            Gene_log2FC = round(med("gene.fc"), 3), Gene_FDR = signif(gq, 3),
+                            Expression_log2FC = round(med("expr.fc"), 3), Expression_FDR = signif(eq, 3),
+                            Class = cls, stringsAsFactors = FALSE);
+  }
+  if(!length(out)) return(NULL);
+  res <- do.call(rbind, out);
+  res <- res[order(res$Collection, pmin(res$Per_copy_FDR, res$Gene_FDR, res$Expression_FDR, na.rm = TRUE)), , drop = FALSE];
+  rownames(res) <- NULL;
+  res;
+}
+
+#' Modules and pathways (or the sets of other ids) of the last comparison, as text for the page
+#' @param collection one collection, or "all"; @param cls a class, "changed" or "all"
+MMPExprSetTable <- function(mbSetObj = NA, collection = "all", cls = "changed", n = 500L){
+  x <- .mmp_expr_result(.get.mbSetObj(mbSetObj));
+  d <- x$sets;
+  empty <- data.frame(collection = character(), set = character(), name = character(), n = character(), ratio = character(),
+                      ratio.fdr = character(), gene = character(), gene.fdr = character(), expr = character(), expr.fdr = character(),
+                      class = character(), stringsAsFactors = FALSE);
+  if(is.null(d)) return(empty);
+  if(collection != "all") d <- d[d$Collection == collection, , drop = FALSE];
+  if(cls == "changed") d <- d[d$Class != "No change", , drop = FALSE] else if(cls != "all") d <- d[d$Class == cls, , drop = FALSE];
+  if(!nrow(d)) return(empty);
+  d <- utils::head(d, n);
+  f <- function(v) ifelse(is.na(v), "", formatC(v, format = "f", digits = 2));
+  p <- function(v) ifelse(is.na(v), "", format(signif(v, 2), trim = TRUE));
+  data.frame(collection = d$Collection, set = d$Set, name = d$Name, n = as.character(d$Features), ratio = f(d$Per_copy_log2FC),
+             ratio.fdr = p(d$Per_copy_FDR), gene = f(d$Gene_log2FC), gene.fdr = p(d$Gene_FDR), expr = f(d$Expression_log2FC),
+             expr.fdr = p(d$Expression_FDR), class = d$Class, stringsAsFactors = FALSE);
+}
+
+#' Collections available for the last comparison, and the number of sets in each class (for the page menus)
+MMPExprSetCollections <- function(mbSetObj = NA){
+  x <- .mmp_expr_result(.get.mbSetObj(mbSetObj));
+  if(is.null(x$sets)) return(character());
+  unique(x$sets$Collection);
+}
+MMPExprSetClassTable <- function(mbSetObj = NA, collection = "all"){
+  x <- .mmp_expr_result(.get.mbSetObj(mbSetObj));
+  d <- x$sets; if(is.null(d)) return(data.frame(class = character(), n = character(), stringsAsFactors = FALSE));
+  if(collection != "all") d <- d[d$Collection == collection, , drop = FALSE];
+  n <- table(factor(d$Class, levels = setdiff(names(.mmp_expr_classes), "Not tested")));
+  n <- n[n > 0];
+  data.frame(class = names(n), n = as.character(as.integer(n)), stringsAsFactors = FALSE);
 }
 
 #' Number of KOs in each class, with what the class means
