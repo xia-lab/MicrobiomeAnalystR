@@ -226,7 +226,9 @@ scale_colours = function(mat, col = rainbow(10), breaks = NA){
       }
   }
   # need to remove potential empty columns and rows
-  dat <- dat[!sapply(dat, function(x) all(x == "") || all(is.na(x)))];
+  # fread reads ISO dates as dates, which cannot be compared with "": compare them as text
+  dat[] <- lapply(dat, function(x) if(inherits(x, c("Date", "POSIXt", "IDate", "ITime"))) as.character(x) else x);
+  dat <- dat[!sapply(dat, function(x) all(x == "", na.rm = TRUE) || all(is.na(x)))];
   dat <- dat[!apply(dat, 1, function(x)  all(x == "" | is.na(x))),];
   return(dat);
 }
