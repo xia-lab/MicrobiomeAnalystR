@@ -307,6 +307,42 @@ MMPNormalizeProteome <- function(mbSetObj = NA, method = "median", autoScale = F
 # comp - ref, or a numeric variable (disc = FALSE). A KO is tested when each group has at least min.n values
 # (numeric variable: at least 2 * min.n values).
 # returns data frame Log2FC (or Coefficient), St.Error, P_value, FDR and n per group, one row per KO tested.
+# How repeated samples of one block (subject, site) are handled. Up to 200 samples: limma's within-block correlation
+# (duplicateCorrelation, generalised least squares), which uses both within- and between-block information. Beyond
+# that it costs minutes, so: when the effect varies within most blocks (a time course, paired samples) the block is a
+# fixed effect and the test is within blocks; when it is constant within blocks (diagnosis, sex) each block's samples
+# are averaged and blocks are compared.
+.mmp_block_max <- 200L;
+.mmp_block_mode <- function(x, bl){
+  if(length(x) <= .mmp_block_max) return("cor");
+  multi <- names(which(table(bl) >= 2));
+  if(!length(multi)) return("none");
+  varies <- vapply(multi, function(b) length(unique(x[bl == b])) > 1, logical(1));
+  if(mean(varies) >= 0.5) "fixed" else "mean";
+}
+.mmp_block_label <- c(cor = "correlation within blocks (limma duplicateCorrelation)", fixed = "within blocks (block as a fixed effect)",
+                      mean = "block means (samples of one block averaged)", none = "none");
+.mmp_block_means <- function(mat, meta, x, bl){
+  lv <- unique(as.character(bl)); idx <- split(seq_along(bl), factor(as.character(bl), levels = lv));
+  m <- vapply(idx, function(i) rowMeans(mat[, i, drop = FALSE], na.rm = TRUE), numeric(nrow(mat)));
+  m <- matrix(m, nrow = nrow(mat), dimnames = list(rownames(mat), lv)); m[is.nan(m)] <- NA;
+  md <- meta[vapply(idx, `[`, 1L, 1L), , drop = FALSE]; rownames(md) <- lv;
+  list(mat = m, meta = md, x = vapply(idx, function(i) mean(x[i]), 0));
+}
+# keep the columns of a design that are not collinear with earlier ones (the effect stays: it comes first after the intercept)
+.mmp_full_rank <- function(d){ q <- qr(d); d[, sort(q$pivot[seq_len(q$rank)]), drop = FALSE] }
+
+# Within-block correlation for limma, estimated from at most 500 features (a fixed random subset of those with the
+# fewest missing values): the consensus correlation is a single number, and estimating it from every feature costs
+# minutes on large tables for no gain in precision.
+.mmp_block_cor <- function(y, design, bl, max.n = 500L){
+  if(nrow(y) > max.n){
+    cand <- order(rowSums(is.na(y)))[seq_len(min(nrow(y), 2L * max.n))];
+    set.seed(1L); y <- y[sort(sample(cand, max.n)), , drop = FALSE];
+  }
+  limma::duplicateCorrelation(y, design, block = bl)$consensus.correlation;
+}
+
 .mmp_limma <- function(mat, meta, var, comp = NULL, ref = NULL, disc = TRUE, covars = character(), num.vars = character(),
                        block = "NA", min.n = 3L){
   meta <- as.data.frame(meta, stringsAsFactors = FALSE)[colnames(mat), , drop = FALSE];
@@ -317,6 +353,16 @@ MMPNormalizeProteome <- function(mbSetObj = NA, method = "median", autoScale = F
   }else{
     x <- suppressWarnings(as.numeric(as.character(meta[[var]])));
     mat <- mat[, is.finite(x), drop = FALSE]; meta <- meta[is.finite(x), , drop = FALSE]; x <- x[is.finite(x)];
+  }
+  bmode <- "none"; bl <- NULL;
+  if(!is.null(block) && !block %in% c("NA", "")){
+    known <- !.mmp_missing(meta[[block]]);           # samples without a block are left out, not pooled into one block
+    mat <- mat[, known, drop = FALSE]; meta <- meta[known, , drop = FALSE]; x <- x[known];
+    bl <- factor(as.character(meta[[block]])); bmode <- .mmp_block_mode(x, bl);
+    if(bmode == "mean"){
+      a <- .mmp_block_means(mat, meta, x, bl); k <- if(disc) a$x %in% c(0, 1) else rep(TRUE, length(a$x));   # blocks in both groups are left out
+      mat <- a$mat[, k, drop = FALSE]; meta <- a$meta[k, , drop = FALSE]; x <- a$x[k];
+    }
   }
   if(ncol(mat) < 2 * min.n) stop("Too few samples for the comparison.", call. = FALSE);
   if(disc && (sum(x == 1) < min.n || sum(x == 0) < min.n)){
@@ -333,6 +379,10 @@ MMPNormalizeProteome <- function(mbSetObj = NA, method = "median", autoScale = F
       design <- cbind(design, stats::model.matrix(~ factor(z))[, -1, drop = FALSE]);
     }
   }
+  if(bmode == "fixed"){
+    design <- .mmp_full_rank(cbind(design, stats::model.matrix(~ bl)[, -1, drop = FALSE]));
+    if(!"effect" %in% colnames(design)) stop(var, " cannot be separated from ", block, ".", call. = FALSE);
+  }
   if(qr(design)$rank < ncol(design)) stop("The covariates cannot be separated from ", var, " in these samples.", call. = FALSE);
   ok <- !is.na(mat);
   n1 <- if(disc) rowSums(ok[, x == 1, drop = FALSE]) else rowSums(ok);
@@ -340,10 +390,9 @@ MMPNormalizeProteome <- function(mbSetObj = NA, method = "median", autoScale = F
   tested <- if(disc) n1 >= min.n & n0 >= min.n else n1 >= 2 * min.n;
   if(sum(tested) < 2) stop("Fewer than two KOs have at least ", min.n, " values in each group.", call. = FALSE);
   y <- mat[tested, , drop = FALSE];
-  if(!is.null(block) && !block %in% c("NA", "")){
-    bl <- factor(as.character(meta[[block]]));
+  if(bmode == "cor"){
     if(all(table(bl) == 1)) stop("The blocking factor ", block, " has no level with two samples of this comparison.", call. = FALSE);
-    cr <- limma::duplicateCorrelation(y, design, block = bl)$consensus.correlation;
+    cr <- .mmp_block_cor(y, design, bl);
     if(!is.finite(cr)) stop("The within-", block, " correlation could not be estimated.", call. = FALSE);
     fit <- limma::lmFit(y, design, block = bl, correlation = cr);
   }else{
@@ -360,6 +409,7 @@ MMPNormalizeProteome <- function(mbSetObj = NA, method = "median", autoScale = F
   res <- res[is.finite(res$P_value), , drop = FALSE];
   if(!nrow(res)) stop("No KO could be tested with this design.", call. = FALSE);
   attr(res, "n.untested") <- nrow(mat) - nrow(res);
+  attr(res, "block.mode") <- bmode;
   res;
 }
 
@@ -809,7 +859,218 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
   c(shared = nrow(r$ratio), tested = n.tested, untested = nrow(r$ratio) - n.tested, up = sum(sig & res$Log2FC > 0, na.rm = TRUE),
     down = sum(sig & res$Log2FC < 0, na.rm = TRUE), switched = sum(res$Prevalence != "", na.rm = TRUE),
     robust = sum(res$Robust == "yes", na.rm = TRUE), delta = round(delta, 2),
-    sets = if(is.null(sets)) 0 else nrow(sets), sets.sig = if(is.null(sets)) 0 else sum(sets$Class != "No change"));
+    sets = if(is.null(sets)) 0 else nrow(sets), sets.sig = if(is.null(sets)) 0 else sum(sets$Class != "No change"),
+    blocking = .mmp_block_label[[attr(fit, "block.mode")]]);
+}
+
+######################### gradients and time #########################
+
+# Values of a metadata column as a gradient: numbers, or dates as months since the first sample. NULL when the column
+# is neither (fewer than 80% of its filled values parse).
+.mmp_missing <- function(v) is.na(v) | !nzchar(trimws(v)) | toupper(trimws(v)) %in% c("NA", "NAN", "NOT AVAILABLE", "NOT_AVAILABLE", "UNKNOWN");
+.mmp_gradient <- function(v){
+  v <- as.character(v); filled <- !.mmp_missing(v); v[!filled] <- NA;
+  if(!any(filled)) return(NULL);
+  num <- suppressWarnings(as.numeric(v));
+  if(mean(is.finite(num[filled])) >= 0.8) return(list(x = num, unit = "unit", date = FALSE));
+  dt <- suppressWarnings(as.Date(v, tryFormats = c("%Y-%m-%d", "%Y/%m/%d", "%d/%m/%Y", "%m/%d/%Y"), optional = TRUE));
+  if(mean(!is.na(dt[filled])) >= 0.8) return(list(x = as.numeric(dt - min(dt, na.rm = TRUE)) / 30.44, unit = "month", date = TRUE));
+  NULL;
+}
+
+# The metadata of the matched samples with every uploaded column (the sample data keeps grouping and complete numeric
+# columns only); the sample data when no copy was kept
+.mmp_expr_meta_all <- function(mbSetObj){
+  md <- .mmp_expr_meta(mbSetObj); raw <- mbSetObj$dataSet$sample_data_raw;
+  if(is.null(raw) || !all(rownames(md) %in% rownames(raw))) return(md);
+  raw[rownames(md), , drop = FALSE];
+}
+
+#' Metadata columns that can be a gradient or time: numbers or dates with at least 4 distinct values in 10 samples
+MMPExprGradients <- function(mbSetObj = NA){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  .mmp_expr_need(mbSetObj);
+  md <- .mmp_expr_meta_all(mbSetObj);
+  ok <- vapply(colnames(md), function(n){ g <- .mmp_gradient(md[[n]]); !is.null(g) && sum(is.finite(g$x)) >= 10 && length(unique(g$x[is.finite(g$x)])) >= 4 }, logical(1));
+  colnames(md)[ok];
+}
+
+# Covariate columns added to a design
+.mmp_covar_design <- function(design, meta, covars, num.vars){
+  for(cv in covars){
+    z <- as.character(meta[[cv]]);
+    if(cv %in% num.vars){
+      z <- suppressWarnings(as.numeric(z));
+      if(anyNA(z)) stop("The covariate ", cv, " has values that are not numbers.", call. = FALSE);
+      design <- cbind(design, z);
+    }else if(length(unique(z)) > 1){
+      design <- cbind(design, stats::model.matrix(~ factor(z))[, -1, drop = FALSE]);
+    }
+  }
+  design;
+}
+
+# limma along a gradient x (named by sample). Linear: slope per unit, t test. Curve: natural spline with 3 df, F test
+# of the spline terms, with the linear slope kept for display. Returns Log2FC (slope), St.Error, P_value, FDR, df,
+# n.comp (samples with a value), stat (t, or the F test as an unsigned z) per feature tested.
+.mmp_limma_trend <- function(mat, meta, x, shape, covars, num.vars, block, min.n){
+  keep <- is.finite(x[colnames(mat)]);
+  mat <- mat[, keep, drop = FALSE]; meta <- as.data.frame(meta, stringsAsFactors = FALSE)[colnames(mat), , drop = FALSE]; xx <- x[colnames(mat)];
+  bmode <- "none"; bl <- NULL;
+  if(!is.null(block) && !block %in% c("NA", "")){
+    known <- !.mmp_missing(meta[[block]]);
+    mat <- mat[, known, drop = FALSE]; meta <- meta[known, , drop = FALSE]; xx <- xx[known];
+    bl <- factor(as.character(meta[[block]])); bmode <- .mmp_block_mode(xx, bl);
+    if(bmode == "mean"){ a <- .mmp_block_means(mat, meta, xx, bl); mat <- a$mat; meta <- a$meta; xx <- stats::setNames(a$x, colnames(a$mat)); }
+  }
+  lin <- .mmp_covar_design(cbind(Intercept = 1, effect = xx), meta, covars, num.vars);
+  des <- if(shape == "curve") .mmp_covar_design(cbind(Intercept = 1, splines::ns(xx, df = 3)), meta, covars, num.vars) else lin;
+  if(shape == "curve") colnames(des)[2:4] <- paste0("s", 1:3);
+  if(bmode == "fixed"){
+    bd <- stats::model.matrix(~ bl)[, -1, drop = FALSE];
+    lin <- .mmp_full_rank(cbind(lin, bd)); des <- .mmp_full_rank(cbind(des, bd));
+    if(!"effect" %in% colnames(lin) || (shape == "curve" && !all(paste0("s", 1:3) %in% colnames(des))))
+      stop("The gradient cannot be separated from ", block, ".", call. = FALSE);
+  }
+  if(qr(des)$rank < ncol(des)) stop("The covariates cannot be separated from the gradient in these samples.", call. = FALSE);
+  need <- max(2L * min.n, ncol(des) + 3L);
+  n <- rowSums(!is.na(mat)); tested <- n >= need;
+  if(sum(tested) < 2) stop("Fewer than two features have values in at least ", need, " samples.", call. = FALSE);
+  y <- mat[tested, , drop = FALSE];
+  fitter <- function(d){
+    if(bmode == "cor"){
+      if(all(table(bl) == 1)) stop("The blocking factor ", block, " has no level with two samples.", call. = FALSE);
+      cr <- .mmp_block_cor(y, d, bl);
+      if(!is.finite(cr)) stop("The within-", block, " correlation could not be estimated.", call. = FALSE);
+      limma::eBayes(limma::lmFit(y, d, block = bl, correlation = cr));
+    }else limma::eBayes(suppressWarnings(limma::lmFit(y, d)));
+  }
+  if(shape == "curve"){
+    # one fit: the slope shown is the curve's overall change across the gradient divided by its range
+    fl <- fitter(des);
+    tt <- limma::topTable(fl, coef = paste0("s", 1:3), number = Inf, sort.by = "none");
+    sh <- .mmp_curve_shape(splines::ns(xx, df = 3), range(xx), fl$coefficients[, paste0("s", 1:3), drop = FALSE], sqrt(fl$s2.post));
+    res <- data.frame(Log2FC = sh$change / diff(range(xx)), St.Error = NA_real_, P_value = tt$P.Value, row.names = rownames(y));
+    res$stat <- stats::qnorm(pmax(tt$P.Value, 1e-300) / 2, lower.tail = FALSE);
+    res$Shape <- sh$shape; res$Threshold <- sh$threshold;
+  }else{
+    fl <- fitter(lin);
+    res <- data.frame(Log2FC = fl$coefficients[, "effect"], St.Error = fl$stdev.unscaled[, "effect"] * sqrt(fl$s2.post),
+                      P_value = fl$p.value[, "effect"], row.names = rownames(y));
+    res$stat <- res$Log2FC / res$St.Error;
+  }
+  res$FDR <- stats::p.adjust(res$P_value, "fdr");
+  res$df <- rep_len(fl$df.total, nrow(res));
+  res$n.comp <- n[tested]; res$n.ref <- NA_integer_;
+  res <- res[is.finite(res$P_value), , drop = FALSE];
+  if(!nrow(res)) stop("No feature could be tested with this design.", call. = FALSE);
+  attr(res, "block.mode") <- bmode;
+  res;
+}
+
+# Shape of each fitted curve and where it departs from the low end of the gradient, as in dose-response analysis
+# (DRomics, ExpressAnalyst): the curve is read on 101 points of the gradient. Rises or falls when its extreme values
+# are at the ends; peaks or dips when an interior extreme stands out from both ends by at least a quarter of the
+# curve's range. The threshold is the first point where the curve differs from its value at the low end by one
+# residual standard deviation (the benchmark-dose rule with a 1 SD benchmark response); NA when it never does.
+.mmp_curve_shape <- function(basis, rng, coef, sd){
+  grid <- seq(rng[1], rng[2], length.out = 101);
+  f <- predict(basis, grid) %*% t(coef);           # 101 x features
+  shape <- character(ncol(f)); thr <- rep(NA_real_, ncol(f)); change <- f[101, ] - f[1, ];
+  for(j in seq_len(ncol(f))){
+    v <- f[, j]; r <- max(v) - min(v); a <- v[1]; b <- v[101];
+    imax <- which.max(v); imin <- which.min(v);
+    shape[j] <- if(imax > 1 && imax < 101 && v[imax] - max(a, b) >= 0.25 * r) "peaks"
+                else if(imin > 1 && imin < 101 && min(a, b) - v[imin] >= 0.25 * r) "dips"
+                else if(b >= a) "rises" else "falls";
+    k <- which(abs(v - a) >= sd[j]);
+    if(length(k)) thr[j] <- grid[k[1]];
+  }
+  list(shape = shape, threshold = thr, change = unname(change));
+}
+
+#' Expression relative to gene abundance along a gradient or over time
+#' @param var a numeric or date column; @param shape "linear" (rises or falls) or "curve" (natural spline, 3 df)
+#' @param block e.g. the subject of a time course: repeated samples of one subject are correlated
+MMPExprTrend <- function(mbSetObj = NA, var, shape = "linear", covars = character(), block = "NA", min.n = 3L, plvl = 0.05){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  .mmp_expr_need(mbSetObj);
+  shape <- if(identical(shape, "curve")) "curve" else "linear";
+  covars <- setdiff(covars[nzchar(covars)], "NA");
+  if(var %in% c(covars, block) || block %in% covars) stop("The gradient, the covariates and the blocking factor must be different columns.", call. = FALSE);
+  if(!is.finite(plvl) || plvl <= 0 || plvl > 1) stop("The FDR cutoff must be between 0 and 1.", call. = FALSE);
+  min.n <- max(3L, as.integer(min.n));
+  md <- .mmp_expr_meta(mbSetObj); smp <- rownames(md);
+  gr <- .mmp_gradient(.mmp_expr_meta_all(mbSetObj)[[var]]);
+  if(is.null(gr)) stop(var, " is not a column of numbers or dates.", call. = FALSE);
+  x <- stats::setNames(gr$x, smp);
+  for(cv in covars) x[.mmp_missing(md[[cv]])] <- NA;
+  if(sum(is.finite(x)) < 10) stop("Fewer than 10 samples have a value of ", var, ".", call. = FALSE);
+  normalized <- .is.normalized.input(mbSetObj);
+  r <- .mmp_expr_ratio(mbSetObj$dataSet$data.orig[, smp, drop = FALSE], mbSetObj$dataSet$mmp.gene[, smp, drop = FALSE],
+                       mbSetObj$micOmics, normalized);
+  num <- names(mbSetObj$dataSet$meta_info$cont.inx)[mbSetObj$dataSet$meta_info$cont.inx];
+  num <- if(is.null(num)) character() else num;
+  vary <- apply(r$ratio, 1, function(z) isTRUE(stats::var(z, na.rm = TRUE) > 0));
+  if(sum(vary) < 2) stop("Fewer than two features have a ratio that varies between samples.", call. = FALSE);
+  fit <- .mmp_limma_trend(r$ratio[vary, , drop = FALSE], md, x, shape, covars, num, block, min.n);
+  kos <- rownames(fit);
+  if(is.null(fit$Shape)){ fit$Shape <- ifelse(fit$Log2FC >= 0, "rises", "falls"); fit$Threshold <- NA_real_; }
+  part <- function(m){
+    f <- tryCatch(.mmp_limma_trend(m[kos, , drop = FALSE], md, x, shape, covars, num, block, min.n), error = function(e) NULL);
+    out <- data.frame(Log2FC = rep(NA_real_, length(kos)), FDR = NA_real_, stat = NA_real_, Shape = NA_character_, row.names = kos);
+    if(!is.null(f)) out[rownames(f), ] <- data.frame(f$Log2FC, f$FDR, f$stat, if(is.null(f$Shape)) ifelse(f$Log2FC >= 0, "rises", "falls") else f$Shape);
+    out;
+  }
+  gfit <- part(r$gene); efit <- part(r$expr);
+  cls <- if(shape == "curve") .mmp_expr_class_curve(gfit$FDR, fit$FDR, efit$FDR, plvl)
+         else .mmp_expr_class(gfit$Log2FC, gfit$FDR, fit$Log2FC, fit$FDR, efit$Log2FC, efit$FDR, plvl);
+  # robust to a global shift of 0.25 log2 across the interquartile range of the gradient (straight trends only)
+  iqr <- stats::IQR(x, na.rm = TRUE); delta <- if(iqr > 0) 0.25 / iqr else NA_real_;
+  robust <- rep("", length(kos));
+  if(shape == "linear" && is.finite(delta)){
+    t.shift <- (abs(fit$Log2FC) - delta) / fit$St.Error;
+    q.shift <- stats::p.adjust(ifelse(t.shift > 0, 2 * stats::pt(-t.shift, fit$df), 1), "fdr");
+    robust <- ifelse(fit$FDR < plvl, ifelse(q.shift < plvl, "yes", "no"), "");
+  }
+  unit <- if(gr$date) "month" else paste("unit of", var);
+  res <- data.frame(KO = kos, Name = .mmp_ko_names(kos, mbSetObj), ratio.comp = NA_real_, ratio.ref = NA_real_,
+                    expr.diff = efit$Log2FC, gene.diff = gfit$Log2FC,
+                    Log2FC = fit$Log2FC, St.Error = fit$St.Error, P_value = fit$P_value, FDR = fit$FDR,
+                    n.comp = fit$n.comp, n.ref = NA_integer_, expr.without.gene = r$expr.without.gene[kos],
+                    gene.Log2FC = gfit$Log2FC, gene.FDR = gfit$FDR, expr.Log2FC = efit$Log2FC, expr.FDR = efit$FDR,
+                    Class = cls, Prevalence = "", Robust = robust, stringsAsFactors = FALSE);
+  # shape of the per-copy and gene curves where they change, and where the per-copy curve departs from the low end
+  sg <- function(v, q) ifelse(!is.na(q) & q < plvl, v, "");
+  res$Shape <- sg(fit$Shape, fit$FDR); res$Gene.shape <- sg(gfit$Shape, gfit$FDR);
+  res$Threshold <- ifelse(!is.na(fit$FDR) & fit$FDR < plvl, fit$Threshold, NA_real_);
+  if(gr$date) res$Threshold <- round(res$Threshold, 1) else res$Threshold <- signif(res$Threshold, 3);
+  res <- res[order(res$P_value), , drop = FALSE]; rownames(res) <- NULL;
+  out <- res[, c("KO", "Name", "gene.Log2FC", "gene.FDR", "Log2FC", "St.Error", "P_value", "FDR", "expr.Log2FC", "expr.FDR", "Class", "n.comp", "expr.without.gene", "Robust", "Shape", "Gene.shape", "Threshold")];
+  names(out) <- c(.mmp_id_label(.mmp_idtype(mbSetObj)), "Name", paste0("Gene abundance slope (log2 per ", unit, ")"),
+                  if(shape == "curve") "Gene abundance FDR (curve)" else "Gene abundance FDR",
+                  paste0("Per-copy slope (log2 per ", unit, ")"), "Standard error", if(shape == "curve") "P value (curve)" else "P value",
+                  if(shape == "curve") "FDR (curve)" else "FDR", paste0("Expression slope (log2 per ", unit, ")"),
+                  if(shape == "curve") "Expression FDR (curve)" else "Expression FDR", "Class", "Samples with a ratio",
+                  "Samples with expression but no gene detected",
+                  if(shape == "linear") paste0("Per-copy change robust to a global shift of 0.25 log2 across the interquartile range of ", var) else "Robust (straight trends only)",
+                  "Per-copy shape", "Gene abundance shape",
+                  paste0("Per-copy departs from the low end (1 SD) at ", if(gr$date) "months since the first sample" else var));
+  utils::write.csv(out, "expression_vs_gene.csv", row.names = FALSE);
+  utils::write.csv(data.frame(KO = rownames(r$ratio), signif(r$ratio, 6), check.names = FALSE), "expression_gene_log2ratio.csv", row.names = FALSE);
+  tstat <- data.frame(ratio = fit$stat, gene = gfit$stat, expr = efit$stat, ratio.fc = fit$Log2FC, gene.fc = gfit$Log2FC,
+                      expr.fc = efit$Log2FC, row.names = kos);
+  sets <- tryCatch(.mmp_expr_sets(tstat, .mmp_idtype(mbSetObj), plvl, curve = shape == "curve"), error = function(e) NULL);
+  if(!is.null(sets)){ s2 <- sets; names(s2) <- sub("log2FC", "slope", names(s2)); utils::write.csv(s2, "expression_sets.csv", row.names = FALSE); }
+  mbSetObj$analSet$mmp.expr <- list(res = res, r = r, var = var, comp = var, ref = "", covars = covars, block = block, group = x, sets = sets,
+                                    plvl = plvl, omics = mbSetObj$micOmics, design = "trend", shape = shape, unit = unit, date = gr$date);
+  .set.mbSetObj(mbSetObj);
+  sig <- !is.na(res$FDR) & res$FDR < plvl;
+  c(shared = nrow(r$ratio), tested = length(kos), untested = nrow(r$ratio) - length(kos),
+    up = if(shape == "linear") sum(sig & res$Log2FC > 0) else sum(sig), down = if(shape == "linear") sum(sig & res$Log2FC < 0) else 0,
+    switched = 0, robust = sum(res$Robust == "yes"), delta = if(is.finite(delta)) signif(delta, 2) else NA,
+    sets = if(is.null(sets)) 0 else nrow(sets), sets.sig = if(is.null(sets)) 0 else sum(sets$Class != "No change"),
+    samples = sum(is.finite(x)), unit = unit, shape = shape, blocking = .mmp_block_label[[attr(fit, "block.mode")]]);
 }
 
 # The classes, from three tests with the same design: gene abundance (carriers), expression per gene copy, and total
@@ -825,7 +1086,21 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
   "Buffered" = "Gene abundance and expression per copy change in opposite directions, and total expression stays the same.",
   "Indeterminate" = "Total expression changes, but neither gene abundance nor expression per copy does on its own.",
   "No change" = "No significant change in gene abundance, expression per copy or total expression.",
-  "Not tested" = "Too few samples with a ratio in a group for the tests; listed because it is expressed in clearly more samples of one group.");
+  "Not tested" = "Too few samples with a ratio in a group for the tests; listed because it is expressed in clearly more samples of one group.",
+  "Carriers change" = "Gene abundance changes along the gradient; expression per copy does not.",
+  "Use per copy changes" = "Expression per gene copy changes along the gradient; gene abundance does not.",
+  "Carriers and use per copy change" = "Both gene abundance and expression per copy change along the gradient.");
+.mmp_curve_classes <- c("Carriers change", "Use per copy changes", "Carriers and use per copy change", "Indeterminate", "No change");
+
+# Classes of a curved trend: a curve need not rise or fall, so the classes say what changes, not in which direction
+.mmp_expr_class_curve <- function(gFDR, rFDR, eFDR, plvl){
+  s <- function(q) !is.na(q) & q < plvl;
+  gs <- s(gFDR); rs <- s(rFDR); es <- s(eFDR);
+  out <- rep("No change", length(gs));
+  out[es & !gs & !rs] <- "Indeterminate";
+  out[gs & !rs] <- "Carriers change"; out[rs & !gs] <- "Use per copy changes"; out[gs & rs] <- "Carriers and use per copy change";
+  out;
+}
 
 .mmp_expr_class <- function(gFC, gFDR, rFC, rFDR, eFC, eFDR, plvl){
   s <- function(q) !is.na(q) & q < plvl;
@@ -899,7 +1174,7 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
 # as a single feature's, from the direction (mean t) and FDR of each fit.
 .mmp_set_cor <- 0.05;
 .mmp_set_min <- 5L;
-.mmp_expr_sets <- function(tstat, type, plvl){
+.mmp_expr_sets <- function(tstat, type, plvl, curve = FALSE){
   cols <- .mmp_set_collections(type, rownames(tstat));
   if(!length(cols)) return(NULL);
   out <- list();
@@ -921,8 +1196,11 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
     q <- function(x){ v <- x$p[match(ids, x$id)]; stats::p.adjust(v, "fdr") };
     d <- function(x) x$dir[match(ids, x$id)];
     med <- function(col) vapply(idx, function(i) stats::median(tstat[[col]][i], na.rm = TRUE), 0);
+    if(curve){   # unsigned statistics: only "stronger change than the other features" counts
+      up <- function(x){ x$p[x$dir < 0] <- 1; x }; rr <- up(rr); gg <- up(gg); ee <- up(ee);
+    }
     rq <- q(rr); gq <- q(gg); eq <- q(ee);
-    cls <- .mmp_expr_class(d(gg), gq, d(rr), rq, d(ee), eq, plvl);
+    cls <- if(curve) .mmp_expr_class_curve(gq, rq, eq, plvl) else .mmp_expr_class(d(gg), gq, d(rr), rq, d(ee), eq, plvl);
     nm <- cols[[cn]]$names[ids];
     out[[cn]] <- data.frame(Collection = cn, Set = ids, Name = ifelse(is.na(nm), "", nm), Features = lengths(idx),
                             Per_copy_log2FC = round(med("ratio.fc"), 3), Per_copy_FDR = signif(rq, 3),
@@ -990,14 +1268,17 @@ MMPExprClassTable <- function(mbSetObj = NA){
 MMPExprTable <- function(mbSetObj = NA, n = 1000L){
   x <- .mmp_expr_result(.get.mbSetObj(mbSetObj));
   d <- utils::head(x$res, n);
-  f <- function(v) formatC(v, format = "f", digits = 2);
+  f <- if(identical(x$design, "trend")) function(v) vapply(v, function(z) if(is.na(z)) "" else format(signif(z, 2), trim = TRUE), "")
+       else function(v) formatC(v, format = "f", digits = 2);
   p <- function(v) format(signif(v, 3), trim = TRUE);
   na <- function(v) ifelse(is.na(v) | v == "NA", "", v);
   data.frame(ko = d$KO, name = d$Name, ratio_comp = na(f(d$ratio.comp)), ratio_ref = na(f(d$ratio.ref)), expr = na(f(d$expr.diff)), gene = na(f(d$gene.diff)),
              log2fc = na(f(d$Log2FC)), p = na(vapply(d$P_value, p, "")), fdr = na(vapply(d$FDR, p, "")),
-             n = ifelse(is.na(d$n.comp), "", paste0(d$n.comp, " / ", d$n.ref)),
+             n = ifelse(is.na(d$n.comp), "", ifelse(is.na(d$n.ref), as.character(d$n.comp), paste0(d$n.comp, " / ", d$n.ref))),
              nogene = as.character(d$expr.without.gene), sig = ifelse(!is.na(d$FDR) & d$FDR < x$plvl, "yes", "no"),
              class = d$Class, prev = ifelse(is.na(d$Prevalence), "", d$Prevalence), robust = ifelse(is.na(d$Robust), "", d$Robust),
+             shape = if(is.null(d$Shape)) "" else ifelse(is.na(d$Shape), "", d$Shape),
+             threshold = if(is.null(d$Threshold)) "" else ifelse(is.na(d$Threshold), "", format(d$Threshold, trim = TRUE)),
              stringsAsFactors = FALSE);
 }
 
@@ -1013,7 +1294,11 @@ MMPExprTable <- function(mbSetObj = NA, n = 1000L){
 MMPPlotExpr <- function(mbSetObj = NA, imgName, format = "png", dpi = 72, labels = 10L){
   x <- .mmp_expr_result(.get.mbSetObj(mbSetObj));
   d <- x$res[x$res$Class != "Not tested" & is.finite(x$res$gene.diff) & is.finite(x$res$expr.diff), , drop = FALSE];
-  lv <- setdiff(names(.mmp_expr_classes), "Not tested");
+  trend <- identical(x$design, "trend");
+  curve <- trend && identical(x$shape, "curve");
+  lv <- if(curve) .mmp_curve_classes else setdiff(names(.mmp_expr_classes), c("Not tested", .mmp_curve_classes[1:3]));
+  pal <- if(curve) c("#E69F00", "#D55E00", "#CC79A7", "#7F7F7F", "grey82")
+         else c("#E69F00", "#F0C987", "#D55E00", "#0072B2", "#CC79A7", "#009E73", "#56B4E9", "#7F7F7F", "grey82");
   d$call <- factor(d$Class, levels = lv);
   d <- d[order(d$call == "No change", decreasing = TRUE), ];
   ch <- d[d$call != "No change", , drop = FALSE];
@@ -1023,11 +1308,13 @@ MMPPlotExpr <- function(mbSetObj = NA, imgName, format = "png", dpi = 72, labels
     ggplot2::geom_hline(yintercept = 0, colour = "grey85") + ggplot2::geom_vline(xintercept = 0, colour = "grey85") +
     ggplot2::geom_abline(slope = 1, intercept = 0, linetype = "dashed", colour = "grey40") +
     ggplot2::geom_point(size = 2, alpha = 0.75) +
-    ggplot2::scale_colour_manual(values = stats::setNames(c("#E69F00", "#F0C987", "#D55E00", "#0072B2", "#CC79A7", "#009E73",
-                                                            "#56B4E9", "#7F7F7F", "grey82"), lv), drop = TRUE) +
-    ggplot2::labs(x = paste0("Gene abundance, log2 difference (", x$comp, " - ", x$ref, ")"),
+    ggplot2::scale_colour_manual(values = stats::setNames(pal, lv), drop = TRUE) +
+    (if(trend) ggplot2::labs(x = paste0("Gene abundance, log2 change per ", x$unit), y = paste0(if(noun == "protein") "Protein" else "Transcript",
+                  " abundance, log2 change per ", x$unit), colour = paste0("Class along ", x$var, if(curve) " (curved trend" else " (straight trend",
+                  ", FDR < ", x$plvl, ")"))
+     else ggplot2::labs(x = paste0("Gene abundance, log2 difference (", x$comp, " - ", x$ref, ")"),
                   y = paste0(if(noun == "protein") "Protein" else "Transcript", " abundance, log2 difference (", x$comp, " - ", x$ref, ")"),
-                  colour = paste0("Class in ", x$comp, " vs ", x$ref, " (FDR < ", x$plvl, ")")) +
+                  colour = paste0("Class in ", x$comp, " vs ", x$ref, " (FDR < ", x$plvl, ")"))) +
     ggplot2::theme_bw(base_size = 12) + ggplot2::theme(legend.position = "bottom") +
     ggplot2::guides(colour = ggplot2::guide_legend(ncol = 3, title.position = "top", override.aes = list(size = 3)));
   if(nrow(top)) plt <- plt + ggrepel::geom_text_repel(data = top, ggplot2::aes(label = KO), colour = "grey15", size = 3.4, show.legend = FALSE, max.overlaps = Inf);
@@ -1043,6 +1330,22 @@ MMPPlotExprKO <- function(mbSetObj = NA, ko, imgName, format = "png", dpi = 72){
   if(!ko %in% rownames(x$r$ratio)) stop("KO not found: ", ko, call. = FALSE);
   y <- if(.mmp_omics_noun(x$omics) == "protein") "Protein" else "Transcript";
   pan <- c("Gene", y, paste(y, "relative to gene"));
+  if(identical(x$design, "trend")){
+    smp <- colnames(x$r$ratio); g <- x$group[smp];
+    d <- data.frame(g = rep(g, 3), panel = factor(rep(pan, each = length(g)), levels = pan),
+                    value = c(x$r$gene[ko, smp], x$r$expr[ko, smp], x$r$ratio[ko, smp]));
+    d <- d[is.finite(d$g) & !is.na(d$value), , drop = FALSE];
+    fm <- if(identical(x$shape, "curve")) y ~ splines::ns(x, df = 3) else y ~ x;
+    plt <- ggplot2::ggplot(d, ggplot2::aes(x = g, y = value)) + ggplot2::geom_point(colour = "#0072B2", alpha = 0.7) +
+      ggplot2::geom_smooth(method = "lm", formula = fm, colour = "#D55E00", se = TRUE) +
+      ggplot2::facet_wrap(~ panel, scales = "free_y") +
+      ggplot2::labs(x = if(isTRUE(x$date)) paste("Months since the first sample (", x$var, ")") else x$var, y = "log2",
+                    title = trimws(paste(ko, .mmp_ko_names(ko, .get.mbSetObj(mbSetObj))))) + ggplot2::theme_bw(base_size = 12);
+    .mmp_device(imgName, format, dpi, 9, 4.2);
+    on.exit(grDevices::dev.off(), add = TRUE);
+    print(plt);
+    return("OK");
+  }
   d <- data.frame(group = rep(x$group, 3), panel = factor(rep(pan, each = length(x$group)), levels = pan),
                   value = c(x$r$gene[ko, ], x$r$expr[ko, ], x$r$ratio[ko, ]));
   d <- d[d$group %in% c(x$comp, x$ref) & !is.na(d$value), , drop = FALSE];

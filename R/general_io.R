@@ -255,6 +255,13 @@ ReadSampleTable <- function(mbSetObj, fileName) {
   mbSetObj <- .get.mbSetObj(mbSetObj);
   module.type <- mbSetObj$module.type;
   mydata <- .readDataTable(fileName);
+  # every column as uploaded, as text: the sample data below keeps grouping and complete numeric columns only, while
+  # Microbial Metabolomics reads gradients (numbers with gaps, dates) from this copy
+  if(!inherits(mydata, "try-error") && !is.null(dim(mydata)) && ncol(mydata) > 1){
+    raw <- as.data.frame(lapply(mydata[-1], as.character), stringsAsFactors = FALSE, check.names = FALSE);
+    rownames(raw) <- make.unique(as.character(mydata[[1]]));
+    mbSetObj$dataSet$sample_data_raw <- raw;
+  }
   mydata[is.na(mydata)] <- "Not Available";
   if(any(c(any(is.na(mydata)), class(mydata) == "try-error"))){
     AddErrMsg("Failed to read in the metadata! Please make sure that the metadata file is in the right format and does not have empty cells or NA.");
