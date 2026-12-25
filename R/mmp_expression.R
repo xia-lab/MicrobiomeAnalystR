@@ -466,6 +466,8 @@ MMPCompareProteome <- function(mbSetObj = NA, plvl = 0.05){
 # each table by its own total or median instead leaves an offset that differs between groups and moves every KO with it.
 # A gene not detected in the metagenome of a sample gives no ratio in that sample: no pseudo-count is added to the
 # denominator, which would turn missing coverage into high expression.
+# Features detected in fewer than this share of samples, in either table, are left out (prevalence filter)
+.mmp_min_prev <- 0.1;
 .mmp_expr_ratio <- function(expr, gene, omics, normalized){
   smp <- intersect(colnames(expr), colnames(gene));
   kos <- intersect(rownames(expr), rownames(gene));
@@ -493,6 +495,10 @@ MMPCompareProteome <- function(mbSetObj = NA, plvl = 0.05){
     e[!is.finite(e)] <- NA;
     E <- log2(e);
   }
+  # prevalence filter: detected in at least 10% of samples in both tables (shares above are of the whole table)
+  keep <- rowMeans(detected[kos, , drop = FALSE]) >= .mmp_min_prev & rowMeans(!is.na(G)) >= .mmp_min_prev;
+  n.rare <- sum(!keep); kos <- kos[keep]; G <- G[kos, , drop = FALSE];
+  if(length(kos) < 10) stop("Fewer than 10 features are detected in at least ", 100 * .mmp_min_prev, "% of samples in both tables.", call. = FALSE);
   E <- E[kos, , drop = FALSE]; detected <- detected[kos, , drop = FALSE];
   no.gene <- is.na(G);
   E[no.gene] <- NA;
@@ -502,8 +508,9 @@ MMPCompareProteome <- function(mbSetObj = NA, plvl = 0.05){
   n.both <- colSums(!is.na(both));
   if(any(n.both < 10)) stop("Fewer than 10 KOs are detected in both tables in: ", paste(utils::head(smp[n.both < 10], 5), collapse = ", "),
                             ". Remove these samples.", call. = FALSE);
+  E.raw <- E;                  # log2 shares before the median normalization, for the covariate model
   E <- sweep(E, 2, apply(both, 2, stats::median, na.rm = TRUE), "-");
-  list(expr = E, gene = G, ratio = E - G, expr.without.gene = rowSums(detected & no.gene), detected = detected);
+  list(expr = E, gene = G, ratio = E - G, expr.raw = E.raw, expr.without.gene = rowSums(detected & no.gene), detected = detected, n.rare = n.rare);
 }
 
 .mmp_expr_need <- function(mbSetObj){
@@ -780,6 +787,33 @@ MMPExprColumns <- function(mbSetObj = NA) colnames(.mmp_expr_meta(.get.mbSetObj(
   ifelse(is.na(nm), "", nm);
 }
 
+# Expression with gene abundance as a covariate (Zhang et al. 2021, Bioinformatics 37:i34; the model of MTXmodel):
+# for each feature, log2 expression share ~ the design of the per-copy test + log2 gene share, by least squares, with
+# Benjamini-Hochberg FDR. Samples where the gene is not detected are left out. A blocking factor enters as a fixed effect.
+.mmp_cov_model <- function(r, fit, meta, block){
+  des <- attr(fit, "fit")$design; y0 <- attr(fit, "y"); smp <- colnames(y0); kos <- rownames(fit);
+  if(attr(fit, "block.mode") == "mean") stop("The covariate model is not available when blocks are averaged (more than 200 samples with a blocking factor constant within blocks).", call. = FALSE);
+  if(!is.null(block) && !block %in% c("NA", "")){
+    bl <- factor(as.character(meta[smp, block]));
+    des <- .mmp_full_rank(cbind(des, stats::model.matrix(~ bl)[, -1, drop = FALSE]));
+  }
+  E <- r$expr.raw[kos, smp, drop = FALSE]; G <- r$gene[kos, smp, drop = FALSE];
+  out <- matrix(NA_real_, length(kos), 4, dimnames = list(kos, c("Log2FC", "St.Error", "P_value", "df")));
+  ie <- which(colnames(des) == "effect");
+  for(i in seq_along(kos)){
+    ok <- is.finite(E[i, ]) & is.finite(G[i, ]);
+    X <- cbind(des[ok, , drop = FALSE], gene = G[i, ok]); yy <- E[i, ok];
+    dfr <- sum(ok) - ncol(X);
+    if(dfr < 2 || length(unique(X[, ie])) < 2) next;
+    q <- qr(X); if(q$rank < ncol(X)) next;
+    b <- qr.coef(q, yy); res <- yy - X %*% b; s2 <- sum(res^2) / dfr;
+    se <- sqrt(diag(chol2inv(qr.R(q))) * s2)[ie];
+    out[i, ] <- c(b[ie], se, 2 * stats::pt(-abs(b[ie] / se), dfr), dfr);
+  }
+  out <- as.data.frame(out); out$FDR <- stats::p.adjust(out$P_value, "fdr");
+  out;
+}
+
 #' Test expression relative to gene abundance between two groups
 #' @param min.n smallest number of samples with a ratio in each group
 #' @return named vector: tested, up, down, untested
@@ -790,7 +824,8 @@ MMPExprColumns <- function(mbSetObj = NA) colnames(.mmp_expr_meta(.get.mbSetObj(
 #'   treat: McCarthy DJ, Smyth GK (2009) Bioinformatics 25:765-771. camera: Wu D, Smyth GK (2012) Nucleic Acids Res
 #'   40:e133. KEGG: Kanehisa M et al. (2023) Nucleic Acids Res 51:D587-D592. Half-minimum replacement: Wei R et al.
 #'   (2018) Sci Rep 8:663.
-MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), block = "NA", min.n = 3L, plvl = 0.05){
+#' @param model "ratio" (per-copy ratio, default) or "covariate" (gene abundance as a covariate, Zhang et al. 2021)
+MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), block = "NA", min.n = 3L, plvl = 0.05, model = "ratio"){
   mbSetObj <- .get.mbSetObj(mbSetObj);
   .mmp_expr_need(mbSetObj);
   if(identical(comp, ref)) stop("Choose two different groups.", call. = FALSE);
@@ -820,6 +855,12 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
     out;
   }
   gfit <- part(r$gene); efit <- part(r$expr);
+  model <- if(identical(model, "covariate")) "covariate" else "ratio";
+  if(model == "covariate"){   # the expression change at equal gene abundance replaces the per-copy test
+    cm <- .mmp_cov_model(r, fit, md, block); af <- attributes(fit)[c("fit", "y", "block.mode", "n.untested")];
+    fit$Log2FC <- cm$Log2FC; fit$St.Error <- cm$St.Error; fit$P_value <- cm$P_value; fit$FDR <- cm$FDR; fit$df <- cm$df;
+    for(a in names(af)) attr(fit, a) <- af[[a]];
+  }
   cls <- .mmp_expr_class(gfit$Log2FC, gfit$FDR, fit$Log2FC, fit$FDR, efit$Log2FC, efit$FDR, plvl);
   # robust to a global shift: limma::treat (McCarthy and Smyth 2009), testing the per-copy change against a minimum of
   # delta, the size of a shift the median-KO centring cannot rule out: a fold change of 1.2 (the treat default suggested
@@ -827,7 +868,7 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
   rv <- tryCatch(MMPExprReferenceByFactor(mbSetObj), error = function(e) NULL);
   rd <- if(!is.null(rv) && any(rv$Factor == var & rv$Verdict == "disagree")) as.numeric(rv$Difference[rv$Factor == var][1]) else NA_real_;
   delta <- round(max(log2(1.2), if(is.finite(rd)) rd else 0), 2);
-  robust <- .mmp_treat(fit, delta, plvl);
+  robust <- if(model == "ratio") .mmp_treat(fit, delta, plvl) else rep("", nrow(fit));   # treat needs the limma fit
   prev <- .mmp_expr_prevalence(r, g, comp, ref, plvl);
   mean.in <- function(m, grp) rowMeans(m[kos, g == grp, drop = FALSE], na.rm = TRUE);
   res <- data.frame(KO = kos, Name = .mmp_ko_names(kos, mbSetObj),
@@ -851,7 +892,7 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
   rownames(res) <- NULL;
   out <- res;
   names(out) <- c("KO", "Name", paste0("Mean log2 ratio (", comp, ")"), paste0("Mean log2 ratio (", ref, ")"),
-                  "Expression difference (log2)", "Gene abundance difference (log2)", "Ratio log2FC", "Standard error", "P value", "FDR",
+                  "Expression difference (log2)", "Gene abundance difference (log2)", if(model == "covariate") "Expression log2FC at equal gene abundance (covariate model)" else "Ratio log2FC", "Standard error", "P value", "FDR",
                   paste0("Samples with a ratio (", comp, ")"), paste0("Samples with a ratio (", ref, ")"),
                   "Samples with expression but no gene detected", "Gene abundance log2FC (limma)", "Gene abundance FDR",
                   "Expression log2FC (limma)", "Expression FDR", "Class", "Expressed in", paste0("Per-copy change beyond ", delta, " log2 (limma treat; robust to a global shift of that size)"));
@@ -859,21 +900,21 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
   utils::write.csv(data.frame(KO = rownames(r$ratio), signif(r$ratio, 6), check.names = FALSE), "expression_gene_log2ratio.csv", row.names = FALSE);
   tstat <- data.frame(ratio = fit$Log2FC / fit$St.Error, gene = gfit$t, expr = efit$t, ratio.fc = fit$Log2FC, gene.fc = gfit$Log2FC,
                       expr.fc = efit$Log2FC, row.names = kos);
-  sets <- tryCatch(.mmp_expr_sets(tstat, .mmp_idtype(mbSetObj), plvl,
+  sets <- if(model == "covariate") NULL else tryCatch(.mmp_expr_sets(tstat, .mmp_idtype(mbSetObj), plvl,
                                   resid = list(ratio = list(y = attr(fit, "y"), design = attr(fit, "fit")$design),
                                                gene = list(y = attr(gfit, "y"), design = attr(gfit, "design")),
                                                expr = list(y = attr(efit, "y"), design = attr(efit, "design")))), error = function(e) NULL);
-  if(!is.null(sets)) utils::write.csv(sets, "expression_sets.csv", row.names = FALSE);
+  if(!is.null(sets)) utils::write.csv(sets, "expression_sets.csv", row.names = FALSE) else unlink("expression_sets.csv");   # no stale file from an earlier run
   mbSetObj$analSet$mmp.expr <- list(res = res, r = r, var = var, comp = comp, ref = ref, covars = covars, block = block, group = g, sets = sets,
-                                    plvl = plvl, omics = mbSetObj$micOmics);
+                                    plvl = plvl, omics = mbSetObj$micOmics, model = model);
   .set.mbSetObj(mbSetObj);
   sig <- !is.na(res$FDR) & res$FDR < plvl;
   n.tested <- sum(res$Class != "Not tested");
-  c(shared = nrow(r$ratio), tested = n.tested, untested = nrow(r$ratio) - n.tested, up = sum(sig & res$Log2FC > 0, na.rm = TRUE),
+  c(shared = nrow(r$ratio), rare = r$n.rare, tested = n.tested, untested = nrow(r$ratio) - n.tested, up = sum(sig & res$Log2FC > 0, na.rm = TRUE),
     down = sum(sig & res$Log2FC < 0, na.rm = TRUE), switched = sum(res$Prevalence != "", na.rm = TRUE),
     robust = sum(res$Robust == "yes", na.rm = TRUE), delta = round(delta, 2),
     sets = if(is.null(sets)) 0 else nrow(sets), sets.sig = if(is.null(sets)) 0 else sum(sets$Class != "No change"),
-    blocking = .mmp_block_label[[attr(fit, "block.mode")]]);
+    blocking = .mmp_block_label[[attr(fit, "block.mode")]], model = model);
 }
 
 ######################### gradients and time #########################
@@ -1106,7 +1147,7 @@ MMPExprTrend <- function(mbSetObj = NA, var, shape = "linear", covars = characte
                                     plvl = plvl, omics = mbSetObj$micOmics, design = "trend", shape = shape, unit = unit, date = gr$date);
   .set.mbSetObj(mbSetObj);
   sig <- !is.na(res$FDR) & res$FDR < plvl;
-  c(shared = nrow(r$ratio), tested = length(kos), untested = nrow(r$ratio) - length(kos),
+  c(shared = nrow(r$ratio), rare = r$n.rare, tested = length(kos), untested = nrow(r$ratio) - length(kos),
     up = if(shape == "linear") sum(sig & res$Log2FC > 0) else sum(sig), down = if(shape == "linear") sum(sig & res$Log2FC < 0) else 0,
     switched = 0, robust = sum(res$Robust == "yes"), delta = if(is.finite(delta)) signif(delta, 2) else NA,
     sets = if(is.null(sets)) 0 else nrow(sets), sets.sig = if(is.null(sets)) 0 else sum(sets$Class != "No change"),
