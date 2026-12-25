@@ -934,6 +934,20 @@ MMPExprColumns <- function(mbSetObj = NA) colnames(.mmp_expr_meta(.get.mbSetObj(
   out;
 }
 
+# How far the per-copy changes mirror the gene changes. A log ratio assumes expression rises 1:1 with gene copies; where it
+# rises less (fitted slope below 1), a fall in carriers reads as a rise in use per copy (Zhang et al. 2021). Reported, not
+# corrected: cor = Spearman correlation over tested features between the gene log2FC and the per-copy log2FC; slope = median
+# over features of the least-squares slope of log expression on log gene abundance across samples (centred per feature).
+.mmp_coupling <- function(gene.fc, ratio.fc, E, G){
+  ok <- is.finite(gene.fc) & is.finite(ratio.fc);
+  cr <- if(sum(ok) >= 10) suppressWarnings(stats::cor(gene.fc[ok], ratio.fc[ok], method = "spearman")) else NA_real_;
+  both <- !is.na(E) & !is.na(G); E[!both] <- NA; G[!both] <- NA;
+  n <- rowSums(both); Ec <- E - rowMeans(E, na.rm = TRUE); Gc <- G - rowMeans(G, na.rm = TRUE);
+  sl <- rowSums(Ec * Gc, na.rm = TRUE) / rowSums(Gc^2, na.rm = TRUE);
+  sl <- sl[n >= 10 & is.finite(sl)];
+  c(cor = round(cr, 2), slope = if(length(sl)) round(stats::median(sl), 2) else NA_real_);
+}
+
 #' Test expression relative to gene abundance between two groups
 #' @param min.n smallest number of samples with a ratio in each group
 #' @return named vector: tested, up, down, untested
@@ -1025,8 +1039,9 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
                                                gene = list(y = attr(gfit, "y"), design = attr(gfit, "design")),
                                                expr = list(y = attr(efit, "y"), design = attr(efit, "design")))), error = function(e) NULL);
   if(!is.null(sets)) utils::write.csv(sets, "expression_sets.csv", row.names = FALSE) else unlink("expression_sets.csv");   # no stale file from an earlier run
+  cp <- .mmp_coupling(gfit$Log2FC, fit$Log2FC, r$expr[kos, , drop = FALSE], r$gene[kos, , drop = FALSE]);
   mbSetObj$analSet$mmp.expr <- list(res = res, r = r, var = var, comp = comp, ref = ref, covars = covars, block = block, group = g, sets = sets,
-                                    plvl = plvl, omics = mbSetObj$micOmics, model = model);
+                                    plvl = plvl, omics = mbSetObj$micOmics, model = model, coupling = cp);
   .set.mbSetObj(mbSetObj);
   sig <- !is.na(res$FDR) & res$FDR < plvl;
   n.tested <- sum(res$Class != "Not tested");
@@ -1034,7 +1049,8 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
     down = sum(sig & res$Log2FC < 0, na.rm = TRUE), switched = sum(res$Prevalence != "", na.rm = TRUE),
     robust = sum(res$Robust == "yes", na.rm = TRUE), delta = round(delta, 2),
     sets = if(is.null(sets)) 0 else nrow(sets), sets.sig = if(is.null(sets)) 0 else sum(sets$Class != "No change"),
-    blocking = .mmp_block_label[[attr(fit, "block.mode")]], model = model);
+    blocking = .mmp_block_label[[attr(fit, "block.mode")]], model = model,
+    coupling = if(model == "ratio") cp[["cor"]] else NA, slope = cp[["slope"]]);
 }
 
 ######################### gradients and time #########################
@@ -1685,6 +1701,9 @@ MMPExprSpecies <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
   if(!is.null(red)) utils::write.csv(red$table, "expression_species_redundancy.csv", row.names = FALSE) else unlink("expression_species_redundancy.csv");
   uncl <- grepl(.mmp_unclassified, sp$taxon, ignore.case = TRUE);
   pct.uncl <- function(m) round(100 * sum(m[uncl, ]) / max(sum(m), 1e-12), 1);
+  cp <- .mmp_coupling(gfit$Log2FC, fit$Log2FC, r$expr[keys, , drop = FALSE], r$gene[keys, , drop = FALSE]);
+  opp <- sum(res$Gene_FDR < plvl & res$Gene_log2FC < 0 & res$Per_copy_FDR < plvl & res$Per_copy_log2FC > 0, na.rm = TRUE) +
+         sum(res$Gene_FDR < plvl & res$Gene_log2FC > 0 & res$Per_copy_FDR < plvl & res$Per_copy_log2FC < 0, na.rm = TRUE);
   mbSetObj$analSet$mmp.species <- list(res = res, red = red, var = var, comp = comp, ref = ref, group = md[[var]], plvl = plvl,
                                        sp = sp, r = r, omics = mbSetObj$micOmics, block.mode = attr(fit, "block.mode"));
   .set.mbSetObj(mbSetObj);
@@ -1698,7 +1717,8 @@ MMPExprSpecies <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
     red.tested = if(is.null(red)) 0 else nrow(red$table), red.excluded = if(is.null(red)) 0 else red$excluded,
     red.pot = if(is.null(red)) 0 else sum(red$table$Potential_FDR < plvl, na.rm = TRUE),
     red.real = if(is.null(red)) 0 else sum(red$table$Realized_FDR < plvl, na.rm = TRUE),
-    blocking = .mmp_block_label[[attr(fit, "block.mode")]]);
+    blocking = .mmp_block_label[[attr(fit, "block.mode")]],
+    coupling = cp[["cor"]], slope = cp[["slope"]], mirrored = opp);
 }
 
 # "g__Bacteroides.s__Bacteroides_ovatus" -> "Bacteroides ovatus"; other labels as given
@@ -1809,4 +1829,146 @@ MMPPlotSpeciesFeature <- function(mbSetObj = NA, feature, imgName, format = "png
     ggplot2::labs(x = NULL, y = "Mean share of the feature (%)", fill = "Species", title = ttl) + ggplot2::theme_bw(base_size = 11);
   .mmp_device(imgName, format, dpi, 8, 4.5); print(plt); grDevices::dev.off();
   invisible(imgName);
+}
+
+######################### function profile: one module or pathway, sample by sample #########################
+# A descriptive view of one set from the module and pathway table, opened after its camera test. Per sample: the median
+# over the set's members of log2 gene share (carriers), of log2 expression share (total) and of expression per gene copy;
+# the number of members whose gene is present; and the number of features detected in that sample, because detection in
+# sparse metatranscriptomes follows sequencing depth. A sample in which no member gene is present has no per-copy value
+# ("absent"), not a zero. With species-stratified tables, the species' shares of the set's gene copies and of its
+# transcripts are shown side by side (Franzosa et al. 2014, PNAS 111:E2329; Lloyd-Price et al. 2019, Nature 569:655),
+# unclassified included. No new test is run here: the set's tests are those of the table.
+
+.mmp_set_lookup <- function(mbSetObj, x, set){
+  ids <- rownames(x$r$ratio);
+  cols <- .mmp_set_collections(.mmp_idtype(mbSetObj), ids);
+  for(cn in names(cols)){
+    if(set %in% names(cols[[cn]]$sets)){
+      m <- intersect(cols[[cn]]$sets[[set]], ids);
+      nm <- unname(cols[[cn]]$names[set]);
+      return(list(members = m, name = if(is.null(nm) || is.na(nm)) "" else nm, collection = cn));
+    }
+  }
+  stop("Set not found among the tested features: ", set, call. = FALSE);
+}
+
+# the stored grouping, by sample (named, or in the column order of the ratio matrix)
+.mmp_group_of <- function(x, smp){
+  g <- x$group;
+  if(is.null(names(g))) names(g) <- colnames(x$r$ratio)[seq_along(g)];
+  unname(g[smp]);
+}
+.mmp_set_persample <- function(mbSetObj, x, members){
+  smp <- colnames(x$r$ratio);
+  med <- function(m) apply(m[members, smp, drop = FALSE], 2, function(v) if(all(is.na(v))) NA_real_ else stats::median(v, na.rm = TRUE));
+  present <- colSums(!is.na(x$r$gene[members, smp, drop = FALSE]));
+  raw <- mbSetObj$dataSet$data.orig[, smp, drop = FALSE];
+  detected <- if(isTRUE(.is.normalized.input(mbSetObj))) colSums(!is.na(raw)) else colSums(!is.na(raw) & raw > 0);   # log-scale uploads: detected = not missing
+  data.frame(sample = smp, group = .mmp_group_of(x, smp), gene = med(x$r$gene), expr = med(x$r$expr),
+             ratio = ifelse(present > 0, med(x$r$ratio), NA_real_), present = present, detected = detected, stringsAsFactors = FALSE);
+}
+
+.mmp_set_species <- function(mbSetObj, x, members, smp){
+  if(is.null(mbSetObj$dataSet$mmp.strat.expr) || is.null(mbSetObj$dataSet$mmp.strat.gene)) return(NULL);
+  sp <- tryCatch(.mmp_strat_pair(mbSetObj, smp), error = function(e) NULL);
+  if(is.null(sp)) return(NULL);
+  i <- which(sp$feature %in% members); if(!length(i)) return(NULL);
+  lab <- .mmp_taxon_label(sp$taxon[i]);
+  sh <- function(m){ v <- rowsum(m[i, , drop = FALSE], lab); sweep(v, 2, ifelse(colSums(v) > 0, colSums(v), NA), "/") };
+  list(gene = sh(sp$gene), expr = sh(sp$expr), smp = sp$smp);
+}
+
+#' Function profile of one set: text for the page
+MMPExprSetProfile <- function(mbSetObj = NA, set){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  x <- .mmp_expr_result(mbSetObj);
+  s <- .mmp_set_lookup(mbSetObj, x, set);
+  d <- .mmp_set_persample(mbSetObj, x, s$members);
+  ok <- is.finite(d$ratio);
+  dc <- if(sum(ok) >= 10) round(suppressWarnings(stats::cor(d$ratio[ok], d$detected[ok], method = "spearman")), 2) else NA;
+  out <- c(set = set, name = s$name, collection = s$collection, members = length(s$members), samples = nrow(d),
+           absent = sum(d$present == 0), depth.cor = dc, carrier = "", user = "", uncl.gene = "", uncl.expr = "");
+  spx <- .mmp_set_species(mbSetObj, x, s$members, d$sample);
+  if(!is.null(spx)){
+    m <- function(p){ r <- rowMeans(p, na.rm = TRUE); r <- r[!grepl(.mmp_unclassified, names(r), ignore.case = TRUE)]; if(length(r)) names(r)[which.max(r)] else "" };
+    u <- function(p){ k <- grepl(.mmp_unclassified, rownames(p), ignore.case = TRUE); if(any(k)) round(100 * mean(colSums(p[k, , drop = FALSE]), na.rm = TRUE), 1) else 0 };
+    out[c("carrier", "user", "uncl.gene", "uncl.expr")] <- c(m(spx$gene), m(spx$expr), u(spx$gene), u(spx$expr));
+  }
+  out;
+}
+
+#' Function profile of one set: the figure
+MMPPlotSetProfile <- function(mbSetObj = NA, set, imgName, format = "png", dpi = 72, top = 8L){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  x <- .mmp_expr_result(mbSetObj);
+  s <- .mmp_set_lookup(mbSetObj, x, set);
+  d <- .mmp_set_persample(mbSetObj, x, s$members);
+  noun <- if(.mmp_omics_noun(x$omics) == "protein") "Protein" else "Transcript";
+  trend <- identical(x$design, "trend");
+  if(!trend){
+    d <- d[d$group %in% c(x$comp, x$ref), , drop = FALSE];
+    d$group <- factor(d$group, levels = c(x$ref, x$comp));
+  }
+  pal <- stats::setNames(c("#0072B2", "#D55E00"), c(x$ref, x$comp));
+  pan <- c("Carriers: gene share", paste0(noun, " share (total)"), paste0(noun, " per gene copy"));
+  long <- data.frame(sample = rep(d$sample, 3), group = rep(d$group, 3), panel = factor(rep(pan, each = nrow(d)), levels = pan),
+                     value = c(d$gene, d$expr, d$ratio));
+  long <- long[!is.na(long$value), , drop = FALSE];
+  if(trend){
+    p1 <- ggplot2::ggplot(long, ggplot2::aes(x = group, y = value)) + ggplot2::geom_point(colour = "#0072B2", alpha = 0.6) +
+      ggplot2::geom_smooth(method = "lm", formula = y ~ x, colour = "#D55E00") + ggplot2::labs(x = x$var);
+  }else{
+    p1 <- ggplot2::ggplot(long, ggplot2::aes(x = group, y = value, colour = group)) + ggplot2::geom_boxplot(outlier.shape = NA, fill = NA) +
+      ggplot2::geom_point(position = ggplot2::position_jitter(width = 0.12, height = 0, seed = 1), alpha = 0.6) +
+      ggplot2::scale_colour_manual(values = pal, guide = "none") + ggplot2::labs(x = NULL);
+  }
+  absent <- sum(d$present == 0);
+  p1 <- p1 + ggplot2::facet_wrap(~ panel, scales = "free_y") + ggplot2::theme_bw(base_size = 11) +
+    ggplot2::labs(y = "log2, median over members",
+                  title = trimws(paste(set, s$name)),
+                  subtitle = paste0(length(s$members), " members tested; ", nrow(d), " samples",
+                                    if(absent) paste0("; ", absent, " without any member gene (no per-copy value)") else ""));
+  dd <- d[is.finite(d$ratio), , drop = FALSE];
+  p2 <- ggplot2::ggplot(dd, ggplot2::aes(x = detected, y = ratio)) +
+    (if(trend) ggplot2::geom_point(colour = "#0072B2", alpha = 0.6) else ggplot2::geom_point(ggplot2::aes(colour = group), alpha = 0.6)) +
+    (if(!trend) ggplot2::scale_colour_manual(values = pal, name = NULL) else NULL) +
+    ggplot2::geom_smooth(method = "loess", formula = y ~ x, colour = "grey30", se = FALSE, linewidth = 0.6) +
+    ggplot2::labs(x = paste0("Features detected in the sample (", tolower(noun), "s)"), y = paste0(noun, " per gene copy"),
+                  title = "Does it follow depth?") + ggplot2::theme_bw(base_size = 11) + ggplot2::theme(legend.position = "bottom");
+  p3 <- ggplot2::ggplot(d, ggplot2::aes(x = group, y = present)) +
+    (if(trend) ggplot2::geom_point(colour = "#0072B2", alpha = 0.6) else ggplot2::geom_boxplot(ggplot2::aes(colour = group), outlier.shape = NA, fill = NA)) +
+    (if(!trend) ggplot2::geom_point(ggplot2::aes(colour = group), position = ggplot2::position_jitter(width = 0.12, height = 0.1, seed = 1), alpha = 0.6) else NULL) +
+    (if(!trend) ggplot2::scale_colour_manual(values = pal, guide = "none") else NULL) +
+    ggplot2::labs(x = if(trend) x$var else NULL, y = "Members with the gene present", title = "How complete is it?") +
+    ggplot2::theme_bw(base_size = 11);
+  grobs <- list(ggplot2::ggplotGrob(p1), gridExtra::arrangeGrob(ggplot2::ggplotGrob(p2), ggplot2::ggplotGrob(p3), ncol = 2));
+  heights <- c(4.2, 3.6);
+  spx <- if(trend) NULL else .mmp_set_species(mbSetObj, x, s$members, d$sample);
+  if(!is.null(spx)){
+    g <- .mmp_group_of(x, spx$smp);
+    one <- function(p, layer) do.call(rbind, lapply(c(x$ref, x$comp), function(grp){
+      k <- which(g == grp); if(!length(k)) return(NULL);
+      data.frame(layer = layer, group = grp, species = rownames(p), share = rowMeans(p[, k, drop = FALSE], na.rm = TRUE)) }));
+    sd <- rbind(one(spx$gene, "Gene copies (carriers)"), one(spx$expr, paste0(noun, "s (users)")));
+    sd$share[!is.finite(sd$share)] <- 0;
+    rank <- names(sort(tapply(sd$share, sd$species, sum), decreasing = TRUE));
+    unc <- grepl(.mmp_unclassified, rank, ignore.case = TRUE);
+    top.sp <- utils::head(rank[!unc], top);
+    sd$species <- ifelse(sd$species %in% top.sp, sd$species, ifelse(grepl(.mmp_unclassified, sd$species, ignore.case = TRUE), "unclassified", "Other species"));
+    sd <- stats::aggregate(share ~ layer + group + species, sd, sum);
+    sd$species <- factor(sd$species, levels = c(top.sp, "Other species", "unclassified"));
+    sd$group <- factor(sd$group, levels = c(x$ref, x$comp));
+    spal <- c(grDevices::hcl.colors(length(top.sp), "Dark 3"), "grey70", "grey88");
+    p4 <- ggplot2::ggplot(sd, ggplot2::aes(x = group, y = 100 * share, fill = species)) + ggplot2::geom_col(width = 0.7) +
+      ggplot2::facet_wrap(~ layer) + ggplot2::scale_fill_manual(values = stats::setNames(spal, levels(sd$species)), drop = FALSE) +
+      ggplot2::labs(x = NULL, y = "Mean share of the set (%)", fill = "Species", title = "Who carries it, and who uses it?") +
+      ggplot2::theme_bw(base_size = 11);
+    grobs <- c(grobs, list(ggplot2::ggplotGrob(p4)));
+    heights <- c(heights, 3.8);
+  }
+  .mmp_device(imgName, format, dpi, 9.5, sum(heights));
+  on.exit(grDevices::dev.off(), add = TRUE);
+  gridExtra::grid.arrange(grobs = grobs, ncol = 1, heights = heights);
+  "OK";
 }
