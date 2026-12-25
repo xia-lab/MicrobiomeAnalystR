@@ -604,6 +604,16 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
   fit <- .mmp_limma(r$ratio[vary, , drop = FALSE], md, var, comp, ref, TRUE, covars, num, block, min.n);
   kos <- rownames(fit);
   g <- md[[var]];
+  # the two parts of the change, tested with the same design: gene abundance (carriers) and total expression
+  part <- function(m){
+    f <- tryCatch(.mmp_limma(m[kos, , drop = FALSE], md, var, comp, ref, TRUE, covars, num, block, min.n), error = function(e) NULL);
+    out <- data.frame(Log2FC = rep(NA_real_, length(kos)), FDR = NA_real_, row.names = kos);
+    if(!is.null(f)) out[rownames(f), ] <- f[, c("Log2FC", "FDR")];
+    out;
+  }
+  gfit <- part(r$gene); efit <- part(r$expr);
+  cls <- .mmp_expr_class(gfit$Log2FC, gfit$FDR, fit$Log2FC, fit$FDR, efit$Log2FC, efit$FDR, plvl);
+  prev <- .mmp_expr_prevalence(r, g, comp, ref, plvl);
   mean.in <- function(m, grp) rowMeans(m[kos, g == grp, drop = FALSE], na.rm = TRUE);
   res <- data.frame(KO = kos, Name = .mmp_ko_names(kos),
                     ratio.comp = mean.in(r$ratio, comp), ratio.ref = mean.in(r$ratio, ref),
@@ -611,21 +621,94 @@ MMPExprCompare <- function(mbSetObj = NA, var, comp, ref, covars = character(), 
                     gene.diff = mean.in(r$gene, comp) - mean.in(r$gene, ref),
                     Log2FC = fit$Log2FC, St.Error = fit$St.Error, P_value = fit$P_value, FDR = fit$FDR,
                     n.comp = fit$n.comp, n.ref = fit$n.ref, expr.without.gene = r$expr.without.gene[kos],
+                    gene.Log2FC = gfit$Log2FC, gene.FDR = gfit$FDR, expr.Log2FC = efit$Log2FC, expr.FDR = efit$FDR,
+                    Class = cls, Prevalence = prev$label[match(kos, prev$KO)],
                     stringsAsFactors = FALSE);
-  res <- res[order(res$P_value), , drop = FALSE];
+  # a KO switched on or off is often too sparse in one group for a ratio test: it is listed all the same
+  extra <- prev[prev$label != "" & !prev$KO %in% kos, , drop = FALSE];
+  if(nrow(extra)){
+    add <- res[rep(NA_integer_, nrow(extra)), , drop = FALSE];
+    add$KO <- extra$KO; add$Name <- .mmp_ko_names(extra$KO); add$Class <- "Not tested"; add$Prevalence <- extra$label;
+    add$expr.without.gene <- r$expr.without.gene[extra$KO];
+    res <- rbind(res, add);
+  }
+  res <- res[order(res$P_value, na.last = TRUE), , drop = FALSE];
   rownames(res) <- NULL;
   out <- res;
   names(out) <- c("KO", "Name", paste0("Mean log2 ratio (", comp, ")"), paste0("Mean log2 ratio (", ref, ")"),
                   "Expression difference (log2)", "Gene abundance difference (log2)", "Ratio log2FC", "Standard error", "P value", "FDR",
                   paste0("Samples with a ratio (", comp, ")"), paste0("Samples with a ratio (", ref, ")"),
-                  "Samples with expression but no gene detected");
+                  "Samples with expression but no gene detected", "Gene abundance log2FC (limma)", "Gene abundance FDR",
+                  "Expression log2FC (limma)", "Expression FDR", "Class", "Expressed in");
   utils::write.csv(out, "expression_vs_gene.csv", row.names = FALSE);
   utils::write.csv(data.frame(KO = rownames(r$ratio), signif(r$ratio, 6), check.names = FALSE), "expression_gene_log2ratio.csv", row.names = FALSE);
   mbSetObj$analSet$mmp.expr <- list(res = res, r = r, var = var, comp = comp, ref = ref, covars = covars, block = block, group = g,
                                     plvl = plvl, omics = mbSetObj$micOmics);
   .set.mbSetObj(mbSetObj);
-  sig <- res$FDR < plvl;
-  c(shared = nrow(r$ratio), tested = nrow(res), untested = nrow(r$ratio) - nrow(res), up = sum(sig & res$Log2FC > 0), down = sum(sig & res$Log2FC < 0));
+  sig <- !is.na(res$FDR) & res$FDR < plvl;
+  n.tested <- sum(res$Class != "Not tested");
+  c(shared = nrow(r$ratio), tested = n.tested, untested = nrow(r$ratio) - n.tested, up = sum(sig & res$Log2FC > 0, na.rm = TRUE),
+    down = sum(sig & res$Log2FC < 0, na.rm = TRUE), switched = sum(res$Prevalence != "", na.rm = TRUE));
+}
+
+# The classes, from three tests with the same design: gene abundance (carriers), expression per gene copy, and total
+# expression. Names say what changed in the first group of the comparison against the second. At community level a
+# per-copy change is a shift, not regulation: the same carriers, or other carriers of the same gene, may be behind it.
+.mmp_expr_classes <- c(
+  "More carriers" = "More copies of the gene; expression per copy unchanged, so expression follows the gene.",
+  "Fewer carriers" = "Fewer copies of the gene; expression per copy unchanged.",
+  "More use per copy" = "Expression per gene copy higher; gene abundance unchanged.",
+  "Less use per copy" = "Expression per gene copy lower; gene abundance unchanged.",
+  "Carriers and use per copy" = "Gene abundance and expression per copy change in the same direction.",
+  "Opposing" = "Gene abundance and expression per copy change in opposite directions, and total expression changes.",
+  "Buffered" = "Gene abundance and expression per copy change in opposite directions, and total expression stays the same.",
+  "Indeterminate" = "Total expression changes, but neither gene abundance nor expression per copy does on its own.",
+  "No change" = "No significant change in gene abundance, expression per copy or total expression.",
+  "Not tested" = "Too few samples with a ratio in a group for the tests; listed because it is expressed in clearly more samples of one group.");
+
+.mmp_expr_class <- function(gFC, gFDR, rFC, rFDR, eFC, eFDR, plvl){
+  s <- function(q) !is.na(q) & q < plvl;
+  gs <- s(gFDR); rs <- s(rFDR); es <- s(eFDR);
+  same <- sign(gFC) == sign(rFC);
+  out <- rep("No change", length(gFC));
+  out[es & !gs & !rs] <- "Indeterminate";
+  out[gs & !rs] <- ifelse(gFC[gs & !rs] > 0, "More carriers", "Fewer carriers");
+  out[rs & !gs] <- ifelse(rFC[rs & !gs] > 0, "More use per copy", "Less use per copy");
+  both <- gs & rs;
+  out[both & same] <- "Carriers and use per copy";
+  out[both & !same & es] <- "Opposing";
+  out[both & !same & !es] <- "Buffered";
+  out;
+}
+
+# Expressed in clearly more samples of one group: Fisher's test on the samples with expression detected, FDR over all
+# shared KOs, and at least 30 percentage points apart. Whether the gene is present in both groups tells a function
+# switched on in the same carriers from one that arrived with new carriers.
+.mmp_expr_prevalence <- function(r, g, comp, ref, plvl, min.diff = 0.3){
+  ic <- g == comp; ir <- g == ref;
+  det <- r$detected; gene <- !is.na(r$gene);
+  ec <- rowSums(det[, ic, drop = FALSE]); er <- rowSums(det[, ir, drop = FALSE]);
+  gc <- rowSums(gene[, ic, drop = FALSE]); gr <- rowSums(gene[, ir, drop = FALSE]);
+  nc <- sum(ic); nr <- sum(ir);
+  fisher <- function(a, b){
+    p <- rep(1, length(a)); d <- abs(a / nc - b / nr); idx <- which(d >= min.diff);
+    for(i in idx) p[i] <- stats::fisher.test(matrix(c(a[i], nc - a[i], b[i], nr - b[i]), 2))$p.value;
+    stats::p.adjust(p, "fdr");
+  }
+  pe <- fisher(ec, er); pg <- fisher(gc, gr);
+  flag <- pe < plvl & abs(ec / nc - er / nr) >= min.diff;
+  where <- ifelse(ec / nc > er / nr, paste("more", comp), paste("more", ref));
+  how <- ifelse(pg < plvl, "with its carriers", "gene in both groups");
+  data.frame(KO = rownames(det), label = ifelse(flag, paste0(where, " samples (", ec, "/", nc, " vs ", er, "/", nr, "; ", how, ")"), ""),
+             stringsAsFactors = FALSE);
+}
+
+#' Number of KOs in each class, with what the class means
+MMPExprClassTable <- function(mbSetObj = NA){
+  x <- .mmp_expr_result(.get.mbSetObj(mbSetObj));
+  n <- table(factor(x$res$Class, levels = names(.mmp_expr_classes)));
+  d <- data.frame(class = names(n), n = as.character(as.integer(n)), meaning = unname(.mmp_expr_classes[names(n)]), stringsAsFactors = FALSE);
+  d[d$n != "0" | d$class == "No change", , drop = FALSE];   # only the classes that occur
 }
 
 .mmp_expr_result <- function(mbSetObj){
@@ -640,9 +723,12 @@ MMPExprTable <- function(mbSetObj = NA, n = 1000L){
   d <- utils::head(x$res, n);
   f <- function(v) formatC(v, format = "f", digits = 2);
   p <- function(v) format(signif(v, 3), trim = TRUE);
-  data.frame(ko = d$KO, name = d$Name, ratio_comp = f(d$ratio.comp), ratio_ref = f(d$ratio.ref), expr = f(d$expr.diff), gene = f(d$gene.diff),
-             log2fc = f(d$Log2FC), p = vapply(d$P_value, p, ""), fdr = vapply(d$FDR, p, ""), n = paste0(d$n.comp, " / ", d$n.ref),
-             nogene = as.character(d$expr.without.gene), sig = ifelse(d$FDR < x$plvl, "yes", "no"), stringsAsFactors = FALSE);
+  na <- function(v) ifelse(is.na(v) | v == "NA", "", v);
+  data.frame(ko = d$KO, name = d$Name, ratio_comp = na(f(d$ratio.comp)), ratio_ref = na(f(d$ratio.ref)), expr = na(f(d$expr.diff)), gene = na(f(d$gene.diff)),
+             log2fc = na(f(d$Log2FC)), p = na(vapply(d$P_value, p, "")), fdr = na(vapply(d$FDR, p, "")),
+             n = ifelse(is.na(d$n.comp), "", paste0(d$n.comp, " / ", d$n.ref)),
+             nogene = as.character(d$expr.without.gene), sig = ifelse(!is.na(d$FDR) & d$FDR < x$plvl, "yes", "no"),
+             class = d$Class, prev = ifelse(is.na(d$Prevalence), "", d$Prevalence), stringsAsFactors = FALSE);
 }
 
 .mmp_omics_noun <- function(omics) if(omics == "metaproteome") "protein" else "transcript";
@@ -656,23 +742,26 @@ MMPExprTable <- function(mbSetObj = NA, n = 1000L){
 #' On the diagonal expression follows the gene; the distance from it is the change in expression relative to gene abundance.
 MMPPlotExpr <- function(mbSetObj = NA, imgName, format = "png", dpi = 72, labels = 10L){
   x <- .mmp_expr_result(.get.mbSetObj(mbSetObj));
-  d <- x$res;
-  lv <- c(paste("Higher in", x$comp), paste("Higher in", x$ref), "Not significant");
-  d$call <- factor(ifelse(d$FDR >= x$plvl, lv[3], ifelse(d$Log2FC > 0, lv[1], lv[2])), levels = lv);
-  d <- d[order(d$call == lv[3], decreasing = TRUE), ];
-  top <- utils::head(d[d$FDR < x$plvl, ][order(d$P_value[d$FDR < x$plvl]), ], labels);
+  d <- x$res[x$res$Class != "Not tested" & is.finite(x$res$gene.diff) & is.finite(x$res$expr.diff), , drop = FALSE];
+  lv <- setdiff(names(.mmp_expr_classes), "Not tested");
+  d$call <- factor(d$Class, levels = lv);
+  d <- d[order(d$call == "No change", decreasing = TRUE), ];
+  ch <- d[d$call != "No change", , drop = FALSE];
+  top <- utils::head(ch[order(ch$P_value), , drop = FALSE], labels);
   noun <- .mmp_omics_noun(x$omics);
   plt <- ggplot2::ggplot(d, ggplot2::aes(x = gene.diff, y = expr.diff, colour = call)) +
     ggplot2::geom_hline(yintercept = 0, colour = "grey85") + ggplot2::geom_vline(xintercept = 0, colour = "grey85") +
     ggplot2::geom_abline(slope = 1, intercept = 0, linetype = "dashed", colour = "grey40") +
     ggplot2::geom_point(size = 2, alpha = 0.75) +
-    ggplot2::scale_colour_manual(values = stats::setNames(c("#D55E00", "#0072B2", "grey70"), lv), drop = FALSE) +
+    ggplot2::scale_colour_manual(values = stats::setNames(c("#E69F00", "#F0C987", "#D55E00", "#0072B2", "#CC79A7", "#009E73",
+                                                            "#56B4E9", "#7F7F7F", "grey82"), lv), drop = TRUE) +
     ggplot2::labs(x = paste0("Gene abundance, log2 difference (", x$comp, " - ", x$ref, ")"),
                   y = paste0(if(noun == "protein") "Protein" else "Transcript", " abundance, log2 difference (", x$comp, " - ", x$ref, ")"),
-                  colour = paste0(if(noun == "protein") "Protein" else "Transcript", " relative to gene (FDR < ", x$plvl, ")")) +
-    ggplot2::theme_bw(base_size = 12) + ggplot2::theme(legend.position = "bottom", legend.direction = "vertical");
-  if(nrow(top)) plt <- plt + ggrepel::geom_text_repel(data = top, ggplot2::aes(label = KO), size = 3.4, show.legend = FALSE, max.overlaps = Inf);
-  .mmp_device(imgName, format, dpi, 8, 8);
+                  colour = paste0("Class in ", x$comp, " vs ", x$ref, " (FDR < ", x$plvl, ")")) +
+    ggplot2::theme_bw(base_size = 12) + ggplot2::theme(legend.position = "bottom") +
+    ggplot2::guides(colour = ggplot2::guide_legend(ncol = 3, title.position = "top", override.aes = list(size = 3)));
+  if(nrow(top)) plt <- plt + ggrepel::geom_text_repel(data = top, ggplot2::aes(label = KO), colour = "grey15", size = 3.4, show.legend = FALSE, max.overlaps = Inf);
+  .mmp_device(imgName, format, dpi, 8.5, 8.8);
   on.exit(grDevices::dev.off(), add = TRUE);
   print(plt);
   "OK";
