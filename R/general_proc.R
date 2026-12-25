@@ -1542,30 +1542,34 @@ PlotLibSizeView <- function(mbSetObj, origImgName="",format="png", dpi=default.d
   fast.write(cbind(Size=smpl.sums), file="norm_libsizes.csv");
   
   # Create a data frame for ggplot
-  if(is.data.frame(col.vec)){
-    library_size_data <- data.frame(Sample = names(smpl.sums), LibrarySize = smpl.sums, group = as.character(col.vec[[colnames(col.vec)]]))
-  } else {
-    library_size_data <- data.frame(Sample = names(smpl.sums), LibrarySize = smpl.sums, group = col.vec)
-  }
-  
-  colnames(library_size_data)[3] <- "group";
-  library_size_data <- library_size_data %>% arrange(desc(LibrarySize))
-  library_size_data$Sample = factor(library_size_data$Sample, levels=library_size_data[order(library_size_data$LibrarySize), "Sample"])
-  
-  # Determine the width based on the number of samples
-  num_samples <- length(smpl.sums)
-  width <- ifelse(num_samples < 50, 800, 800 + (num_samples - 50) * 10)
-  height <- 400
+  if(is.data.frame(col.vec)) col.vec <- as.character(col.vec[[colnames(col.vec)]]);
+  multi <- colLegendNm == "Dataset";
+  library_size_data <- data.frame(Sample = names(smpl.sums), LibrarySize = as.numeric(smpl.sums), group = as.character(col.vec),
+                                  dataset = if(multi) as.character(col.vec) else "", stringsAsFactors = FALSE);
+  # each dataset keeps its own order: samples ranked by library size within their dataset (or within the one dataset)
+  library_size_data <- library_size_data[order(match(library_size_data$dataset, unique(library_size_data$dataset)), library_size_data$LibrarySize), ];
+  library_size_data$Rank <- stats::ave(library_size_data$LibrarySize, library_size_data$dataset, FUN = seq_along);
+  rownames(library_size_data) <- NULL;
+  is.count <- all(abs(library_size_data$LibrarySize - round(library_size_data$LibrarySize)) < 1e-6);
+  ylab <- if(is.count) "Reads per sample" else "Total abundance per sample";
+  legend <- if(multi) "" else {
+    sd0 <- mbSetObj$dataSet$sample_data; if(!is.null(sd0) && length(colnames(sd0))) colnames(sd0)[1] else "Group"
+  };
+
+  # the page shows the figure in an 850 px panel: up to three dataset panels per row, more rows for more datasets
+  num_panels <- length(unique(library_size_data$dataset));
+  width <- 820;
+  height <- if(multi) 330 * ceiling(num_panels / 3) + 70 else 400
   
   # The plot data is what DrawLibSizeView reads: the library size and group of each sample, and the figure's size.
   imgName <- paste0(origImgName, ".", format)
-  pd <- list(library_size_data = library_size_data, width = width, height = height);
+  pd <- list(library_size_data = library_size_data, width = width, height = height, multi = multi, ylab = ylab, legend = legend);
   DrawLibSizeView(pd, origImgName, format, dpi);
   .ov_plot_data(imgName, pd, "DrawLibSizeView", list(imgName = origImgName, format = format, dpi = dpi));
   
   mbSetObj$imgSet$lib.size <- imgName;
   
-  mean_line <- mean(library_size_data$LibrarySize)
+  mean_line <- stats::median(library_size_data$LibrarySize)
   annotation_offset <- 0.05 * (max(library_size_data$LibrarySize) - min(library_size_data$LibrarySize))
   
   # Split the data by group
@@ -1605,8 +1609,8 @@ PlotLibSizeView <- function(mbSetObj, origImgName="",format="png", dpi=default.d
     layout = list(
       title = 'Library Size Overview',
       xaxis = list(title = 'Sample'),
-      yaxis = list(title = 'Read Counts'),
-      shapes = list(
+      yaxis = list(title = ylab),
+      shapes = if(multi) list() else list(
         list(
           type = 'line',
           x0 = 0,  # Start at the left edge of the plot area
@@ -1621,13 +1625,13 @@ PlotLibSizeView <- function(mbSetObj, origImgName="",format="png", dpi=default.d
           yref = 'y'  # Use the y-axis data reference for the y-axis
         )
       ),
-      annotations = list(
+      annotations = if(multi) list() else list(
         list(
           x = 1,
           y = mean_line + annotation_offset,
           xref = 'paper',
           yref = 'y',
-          text = paste('Mean:', signif(mean_line, 4)),
+          text = paste('Median:', signif(mean_line, 4)),
           showarrow = FALSE,
           font = list(family = 'Arial', size = 12, color = 'black')
         )
@@ -1691,15 +1695,28 @@ PlotLibSizeView <- function(mbSetObj, origImgName="",format="png", dpi=default.d
 
 # Draws the normalized library-size plot from its plot data alone (pd: library_size_data (Sample, LibrarySize, group), width, height).
 DrawLibSizeView <- function(pd, imgName = "", format = "png", dpi = default.dpi){
-  library_size_data <- pd$library_size_data;
+  d <- pd$library_size_data;
+  multi <- isTRUE(pd$multi);
+  if(is.null(d$Rank)) d$Rank <- rank(d$LibrarySize, ties.method = "first");
+  if(is.null(d$dataset)) d$dataset <- "";
+  ylab <- if(is.null(pd$ylab)) "Library size" else pd$ylab;
+  med <- stats::aggregate(LibrarySize ~ dataset, data = d, FUN = stats::median);
   imgName <- paste0(imgName, ".", format)
-  g <- ggplot(library_size_data, aes(x = Sample, y = LibrarySize)) +
-    geom_point(aes(color = library_size_data$group)) +
-    geom_hline(yintercept = mean(library_size_data$LibrarySize), color = "blue", linetype = "dashed") +
-    labs(x = "Sample", y = "Read Counts", color="") +
-    theme(axis.text.x = element_text(angle = 90, hjust = 1),
-          legend.text = element_text(size = 14), legend.title = element_text(size = 14))
-  
+  g <- ggplot(d, aes(x = Rank, y = LibrarySize)) +
+    geom_hline(data = med, aes(yintercept = LibrarySize), colour = "grey40", linetype = "dashed") +
+    labs(x = "Samples, ordered by library size", y = ylab,
+         caption = if(multi) "Dashed line: median of each dataset" else "Dashed line: median") +
+    scale_y_continuous(labels = function(v) format(v, big.mark = ",", scientific = FALSE, trim = TRUE)) +
+    theme_bw() + theme(legend.text = element_text(size = 12), legend.title = element_text(size = 12),
+                       panel.grid.minor = element_blank());
+  g <- if(multi) g + geom_point(colour = "steelblue", size = 1.6) + facet_wrap(~ dataset, ncol = min(3, length(unique(pd$library_size_data$dataset))), scales = "free") else
+    g + geom_point(aes(colour = group), size = 1.8) + labs(colour = if(is.null(pd$legend)) "" else pd$legend);
+  per.panel <- max(table(d$dataset));
+  if(per.panel <= 40 && !multi){
+    g <- g + scale_x_continuous(breaks = d$Rank, labels = d$Sample) + theme(axis.text.x = element_text(angle = 90, hjust = 1, vjust = 0.5, size = 8));
+  }else{
+    g <- g + theme(axis.text.x = element_blank(), axis.ticks.x = element_blank());
+  }
   if(imgName != ""){
     Cairo::Cairo(file=imgName, unit="in", dpi=dpi, width=pd$width/72, height=pd$height/72, type=format, bg="white");
     print(g);

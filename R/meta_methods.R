@@ -109,7 +109,10 @@ PerformMetaEffectSize <- function(mbSetObj=NA, imgName="", taxrank="OTU", selMet
 
   res <- fit_lm_meta$meta_fits;
   nms <- rownames(res);
-  es.mat <- data.frame(Coefficient=res$coef, Pval=res$pval, adj_Pval=res$qval.fdr);
+  # I2 (% of the variation between studies not due to chance) and the Cochran Q test p-value
+  # of between-study heterogeneity, both from the random/fixed-effects fit (metafor::rma via MMUPHin)
+  es.mat <- data.frame(Coefficient=res$coef, Pval=res$pval, adj_Pval=res$qval.fdr,
+                       I2=round(res$I2, 1), Het_Pval=res$pval.tau2);
   rownames(es.mat) <- nms;
   ord.inx <- order(abs(es.mat[,"Pval"]), decreasing = F);
   es.mat <- es.mat[ord.inx,]
@@ -172,25 +175,26 @@ SetupMetaStats <- function(BHth, paramSet,analSet){
   
   meta.res.obj <- analSet$meta.res.obj;
   gene.ids <- rownames(otu_table(dat));
-  # meta.sig genes
-  metade.genes <- rownames(meta.mat);
+  # all features, in the order of the meta result; the meta-significant ones
+  all.feats <- rownames(meta.mat);
+  metade.genes <- rownames(analSet$meta.mat);
   
   # setup individual sig genes & stats
   # that overlap with meta.sig
   inmex.de <- list();
   
-  pval.mat <- fc.mat <- matrix(nrow=nrow(meta.mat), ncol=length(meta.res.obj$maaslin_fits));
+  pval.mat <- fc.mat <- matrix(nrow=length(all.feats), ncol=length(meta.res.obj$maaslin_fits));
   
   for(i in 1:length(meta.res.obj$maaslin_fits)){
     de.res <- meta.res.obj$maaslin_fits[[i]];
     
-    hit.inx <- de.res$pval <= BHth;
-    hit.inx <- which(hit.inx); # need to get around NA
-    inmex.de[[i]] <- rownames(de.res)[hit.inx];
+    # significant in this study: FDR within the study (MaAsLin qval) at the same threshold;
+    # the per-study fits are keyed by the feature column (their row names are 1, 2, ...)
+    hit.inx <- which(de.res$qval <= BHth); # which() drops NA
+    inmex.de[[i]] <- as.character(de.res$feature[hit.inx]);
     
-    # only choose the genes that are also meta sig genes from in
-    # individual analysis for display
-    de.res <- de.res[match(metade.genes, de.res$feature),];
+    # per-study estimates for every feature of the meta result, in its order
+    de.res <- de.res[match(all.feats, de.res$feature),];
     
     fc.mat[,i] <- de.res$coef;
     pval.mat[,i] <- de.res$pval;
@@ -230,7 +234,7 @@ SetupMetaStats <- function(BHth, paramSet,analSet){
   dat.mat <- cbind(fc.mat, pval.mat, meta.mat);
   dat.mat <- signif(dat.mat, 5);
   # save the result
-  res <- cbind(ID=metade.genes, dat.mat); 
+  res <- cbind(ID=all.feats, dat.mat); 
   analSet$meta.restbl <- res;
   fast.write(res, file=paste("meta_sig_genes_", paramSet$inmex.method, ".csv", sep=""), row.names=F);
   

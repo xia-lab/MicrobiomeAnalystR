@@ -517,7 +517,7 @@ M8PlotResistomeLoad <- function(db, in.dir, sampleName, boxName, metadata, color
     theme_bw() +
     theme(axis.text.x = element_text(angle = 45, vjust = 1, hjust = 1, size = 11),
           axis.text.y = element_text(size = 11), legend.text = element_text(size = 11)) +
-    labs(title = "", y = paste("Total resistance load:", lab, sep = " "), x = "") +
+    labs(title = "", y = paste("Total resistance load:", lab, sep = " "), x = "", fill = metadata, color = metadata) +
     theme(axis.title.y = element_text(size = 14)) + coord_cartesian(ylim = c(ylim[1], ylim[2]));
   if (colors == "viridis") {
     box1 <- box1 + viridis::scale_fill_viridis(discrete = TRUE);

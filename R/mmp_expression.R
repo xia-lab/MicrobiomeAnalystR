@@ -375,12 +375,38 @@ MMPNormalizeProteome <- function(mbSetObj = NA, method = "median", autoScale = F
 .mmp_block_label <- c(cor = "correlation within blocks (limma duplicateCorrelation)", fixed = "within blocks (block as a fixed effect)",
                       mean = "block means (samples of one block averaged)",
                       meancor = "block means per group, with the correlation within blocks (limma duplicateCorrelation)", none = "none");
-.mmp_block_means <- function(mat, meta, x, bl){
+# Averages the samples of each block. cv (optional) is the per-sample covariate design; its columns are averaged the
+# same way (numeric covariates become block means, factor levels the share of the block's samples at each level),
+# which is the design of a linear model fitted to the block means.
+.mmp_block_means <- function(mat, meta, x, bl, cv = NULL){
   lv <- unique(as.character(bl)); idx <- split(seq_along(bl), factor(as.character(bl), levels = lv));
   m <- vapply(idx, function(i) rowMeans(mat[, i, drop = FALSE], na.rm = TRUE), numeric(nrow(mat)));
   m <- matrix(m, nrow = nrow(mat), dimnames = list(rownames(mat), lv)); m[is.nan(m)] <- NA;
   md <- meta[vapply(idx, `[`, 1L, 1L), , drop = FALSE]; rownames(md) <- lv;
-  list(mat = m, meta = md, x = vapply(idx, function(i) mean(x[i]), 0));
+  if(!is.null(cv) && ncol(cv)){
+    cv <- t(vapply(idx, function(i) colMeans(cv[i, , drop = FALSE]), numeric(ncol(cv))));
+    if(ncol(cv) == 1L && nrow(cv) != length(lv)) cv <- t(cv);
+    cv <- matrix(cv, nrow = length(lv), dimnames = list(lv, colnames(cv)));
+  }
+  list(mat = m, meta = md, x = vapply(idx, function(i) mean(x[i]), 0), cv = cv);
+}
+
+# The covariate columns of the design, one row per sample: numeric covariates as they are, factors as indicator columns
+# (first level dropped); a factor with a single level adds nothing.
+.mmp_cov_design <- function(meta, covars, num.vars){
+  cv <- matrix(numeric(0), nrow = nrow(meta), ncol = 0);
+  for(c in covars){
+    z <- as.character(meta[[c]]);
+    if(c %in% num.vars){
+      z <- suppressWarnings(as.numeric(z));
+      if(anyNA(z)) stop("The covariate ", c, " has values that are not numbers.", call. = FALSE);
+      cv <- cbind(cv, z); colnames(cv)[ncol(cv)] <- c;
+    }else if(length(unique(z)) > 1){
+      mm <- stats::model.matrix(~ factor(z))[, -1, drop = FALSE];
+      colnames(mm) <- paste0(c, sub("^factor\\(z\\)", "", colnames(mm))); cv <- cbind(cv, mm);
+    }
+  }
+  cv;
 }
 # keep the columns of a design that are not collinear with earlier ones (the effect stays: it comes first after the intercept)
 .mmp_full_rank <- function(d){ q <- qr(d); d[, sort(q$pivot[seq_len(q$rank)]), drop = FALSE] }
@@ -407,31 +433,43 @@ MMPNormalizeProteome <- function(mbSetObj = NA, method = "median", autoScale = F
     x <- suppressWarnings(as.numeric(as.character(meta[[var]])));
     mat <- mat[, is.finite(x), drop = FALSE]; meta <- meta[is.finite(x), , drop = FALSE]; x <- x[is.finite(x)];
   }
-  bmode <- "none"; bl <- NULL;
+  bmode <- "none"; bl <- NULL; smp.n1 <- smp.n0 <- NULL;
+  # samples missing a covariate value sit out of the comparison (complete cases), as samples without a group do
+  if(length(covars)){
+    okc <- Reduce(`&`, lapply(covars, function(cn) !.mmp_missing(meta[[cn]])), rep(TRUE, nrow(meta)));
+    mat <- mat[, okc, drop = FALSE]; meta <- meta[okc, , drop = FALSE]; x <- x[okc];
+  }
   if(!is.null(block) && !block %in% c("NA", "")){
     known <- !.mmp_missing(meta[[block]]);           # samples without a block are left out, not pooled into one block
     mat <- mat[, known, drop = FALSE]; meta <- meta[known, , drop = FALSE]; x <- x[known];
     bl <- factor(as.character(meta[[block]])); bmode <- .mmp_block_mode(x, bl);
-    if(bmode == "mean"){
-      if(disc){
-        # the samples of one block in one group are averaged; a block seen in both groups keeps one mean per group, and
-        # when that leaves at most 200 means the within-block correlation is estimated on them (limma duplicateCorrelation)
-        key <- paste(as.character(bl), x, sep = "\r");
-        a <- .mmp_block_means(mat, meta, x, factor(key, levels = unique(key)));
-        mat <- a$mat; meta <- a$meta; x <- a$x; bl <- factor(sub("\r.*$", "", colnames(mat)));
-        colnames(mat) <- rownames(meta) <- make.unique(as.character(bl));
-        if(anyDuplicated(as.character(bl))){
-          if(ncol(mat) <= .mmp_block_max){
-            bmode <- "meancor";
-          }else{   # too many means for the correlation: blocks seen in both groups are left out
-            k <- !as.character(bl) %in% as.character(bl)[duplicated(as.character(bl))];
-            mat <- mat[, k, drop = FALSE]; meta <- meta[k, , drop = FALSE]; x <- x[k]; bl <- droplevels(bl[k]);
-          }
+  }
+  cv <- .mmp_cov_design(meta, covars, num.vars);     # per sample, before any averaging
+  if(bmode == "mean"){
+    ok0 <- !is.na(mat); bl0 <- bl; x0 <- x;          # sample counts are reported per sample, not per mean
+    if(disc){
+      # the samples of one block in one group are averaged; a block seen in both groups keeps one mean per group, and
+      # when that leaves at most 200 means the within-block correlation is estimated on them (limma duplicateCorrelation)
+      key <- paste(as.character(bl), x, sep = "\r");
+      a <- .mmp_block_means(mat, meta, x, factor(key, levels = unique(key)), cv);
+      mat <- a$mat; meta <- a$meta; x <- a$x; cv <- a$cv; bl <- factor(sub("\r.*$", "", colnames(mat)));
+      colnames(mat) <- rownames(meta) <- make.unique(as.character(bl));
+      kept <- rep(TRUE, length(bl0));
+      if(anyDuplicated(as.character(bl))){
+        if(ncol(mat) <= .mmp_block_max){
+          bmode <- "meancor";
+        }else{   # too many means for the correlation: blocks seen in both groups are left out
+          dup <- as.character(bl)[duplicated(as.character(bl))];
+          k <- !as.character(bl) %in% dup;
+          mat <- mat[, k, drop = FALSE]; meta <- meta[k, , drop = FALSE]; x <- x[k]; cv <- cv[k, , drop = FALSE]; bl <- droplevels(bl[k]);
+          kept <- !as.character(bl0) %in% dup;
         }
-      }else{
-        a <- .mmp_block_means(mat, meta, x, bl);
-        mat <- a$mat; meta <- a$meta; x <- a$x;
       }
+      smp.n1 <- rowSums(ok0[, kept & x0 == 1, drop = FALSE]); smp.n0 <- rowSums(ok0[, kept & x0 == 0, drop = FALSE]);
+    }else{
+      a <- .mmp_block_means(mat, meta, x, bl, cv);
+      mat <- a$mat; meta <- a$meta; x <- a$x; cv <- a$cv;
+      smp.n1 <- rowSums(ok0);
     }
   }
   if(ncol(mat) < 2 * min.n) stop("Too few samples for the comparison.", call. = FALSE);
@@ -439,16 +477,7 @@ MMPNormalizeProteome <- function(mbSetObj = NA, method = "median", autoScale = F
     stop("Each group needs at least ", min.n, " samples (", comp, ": ", sum(x == 1), ", ", ref, ": ", sum(x == 0), ").", call. = FALSE);
   }
   design <- cbind(Intercept = 1, effect = x);
-  for(cv in covars){
-    z <- as.character(meta[[cv]]);
-    if(cv %in% num.vars){
-      z <- suppressWarnings(as.numeric(z));
-      if(anyNA(z)) stop("The covariate ", cv, " has values that are not numbers.", call. = FALSE);
-      design <- cbind(design, z);
-    }else if(length(unique(z)) > 1){
-      design <- cbind(design, stats::model.matrix(~ factor(z))[, -1, drop = FALSE]);
-    }
-  }
+  if(ncol(cv)) design <- cbind(design, cv);
   if(bmode == "fixed"){
     design <- .mmp_full_rank(cbind(design, stats::model.matrix(~ bl)[, -1, drop = FALSE]));
     if(!"effect" %in% colnames(design)) stop(var, " cannot be separated from ", block, ".", call. = FALSE);
@@ -474,8 +503,8 @@ MMPNormalizeProteome <- function(mbSetObj = NA, method = "median", autoScale = F
                     P_value = fit$p.value[, "effect"], row.names = rownames(y));
   res$FDR <- stats::p.adjust(res$P_value, "fdr");
   res$df <- rep_len(fit$df.total, nrow(res));
-  res$n.comp <- n1[tested];
-  if(disc) res$n.ref <- n0[tested] else names(res)[1] <- "Coefficient";
+  res$n.comp <- if(is.null(smp.n1)) n1[tested] else smp.n1[rownames(y)];   # samples, also when blocks are averaged
+  if(disc) res$n.ref <- if(is.null(smp.n0)) n0[tested] else smp.n0[rownames(y)] else names(res)[1] <- "Coefficient";
   res <- res[is.finite(res$P_value), , drop = FALSE];
   if(!nrow(res)) stop("No KO could be tested with this design.", call. = FALSE);
   attr(res, "n.untested") <- nrow(mat) - nrow(res);
@@ -1040,20 +1069,6 @@ MMPExprGradients <- function(mbSetObj = NA){
   colnames(md)[ok];
 }
 
-# Covariate columns added to a design
-.mmp_covar_design <- function(design, meta, covars, num.vars){
-  for(cv in covars){
-    z <- as.character(meta[[cv]]);
-    if(cv %in% num.vars){
-      z <- suppressWarnings(as.numeric(z));
-      if(anyNA(z)) stop("The covariate ", cv, " has values that are not numbers.", call. = FALSE);
-      design <- cbind(design, z);
-    }else if(length(unique(z)) > 1){
-      design <- cbind(design, stats::model.matrix(~ factor(z))[, -1, drop = FALSE]);
-    }
-  }
-  design;
-}
 
 # limma along a gradient x (named by sample). Linear: slope per unit, t test. Curve: natural spline with 3 df, F test
 # of the spline terms, with the linear slope kept for display. Returns Log2FC (slope), St.Error, P_value, FDR, df,
@@ -1061,15 +1076,23 @@ MMPExprGradients <- function(mbSetObj = NA){
 .mmp_limma_trend <- function(mat, meta, x, shape, covars, num.vars, block, min.n){
   keep <- is.finite(x[colnames(mat)]);
   mat <- mat[, keep, drop = FALSE]; meta <- as.data.frame(meta, stringsAsFactors = FALSE)[colnames(mat), , drop = FALSE]; xx <- x[colnames(mat)];
+  if(length(covars)){   # complete cases for the covariates
+    okc <- Reduce(`&`, lapply(covars, function(cn) !.mmp_missing(meta[[cn]])), rep(TRUE, nrow(meta)));
+    mat <- mat[, okc, drop = FALSE]; meta <- meta[okc, , drop = FALSE]; xx <- xx[okc];
+  }
   bmode <- "none"; bl <- NULL;
   if(!is.null(block) && !block %in% c("NA", "")){
     known <- !.mmp_missing(meta[[block]]);
     mat <- mat[, known, drop = FALSE]; meta <- meta[known, , drop = FALSE]; xx <- xx[known];
     bl <- factor(as.character(meta[[block]])); bmode <- .mmp_block_mode(xx, bl);
-    if(bmode == "mean"){ a <- .mmp_block_means(mat, meta, xx, bl); mat <- a$mat; meta <- a$meta; xx <- stats::setNames(a$x, colnames(a$mat)); }
   }
-  lin <- .mmp_covar_design(cbind(Intercept = 1, effect = xx), meta, covars, num.vars);
-  des <- if(shape == "curve") .mmp_covar_design(cbind(Intercept = 1, splines::ns(xx, df = 3)), meta, covars, num.vars) else lin;
+  cv <- .mmp_cov_design(meta, covars, num.vars); smp.n <- NULL;   # per sample, averaged with the blocks below
+  if(bmode == "mean"){
+    smp.n <- rowSums(!is.na(mat));                                 # sample counts are reported per sample, not per mean
+    a <- .mmp_block_means(mat, meta, xx, bl, cv); mat <- a$mat; meta <- a$meta; cv <- a$cv; xx <- stats::setNames(a$x, colnames(a$mat));
+  }
+  lin <- cbind(Intercept = 1, effect = xx); if(ncol(cv)) lin <- cbind(lin, cv);
+  des <- if(shape == "curve"){ d <- cbind(Intercept = 1, splines::ns(xx, df = 3)); if(ncol(cv)) d <- cbind(d, cv); d } else lin;
   if(shape == "curve") colnames(des)[2:4] <- paste0("s", 1:3);
   if(bmode == "fixed"){
     bd <- stats::model.matrix(~ bl)[, -1, drop = FALSE];
@@ -1105,7 +1128,7 @@ MMPExprGradients <- function(mbSetObj = NA){
   }
   res$FDR <- stats::p.adjust(res$P_value, "fdr");
   res$df <- rep_len(fl$df.total, nrow(res));
-  res$n.comp <- n[tested]; res$n.ref <- NA_integer_;
+  res$n.comp <- if(is.null(smp.n)) n[tested] else smp.n[rownames(y)]; res$n.ref <- NA_integer_;
   res <- res[is.finite(res$P_value), , drop = FALSE];
   if(!nrow(res)) stop("No feature could be tested with this design.", call. = FALSE);
   attr(res, "block.mode") <- bmode;

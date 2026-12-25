@@ -249,13 +249,14 @@ GetMetaResultGeneIDLinks <- function(){
 
 GetMetaResultColNames<-function(){
   paramSet <- readSet(paramSet, "paramSet");
+  analSet <- readSet(analSet, "analSet");
   mbSetObj <- .get.mbSetObj(mbSetObj);
   mdata.all <- mbSetObj$mdata.all;
   sel.nms <- names(mdata.all)[mdata.all==1];
 
-  # note, max 9 data columns can be displayed
-  if(length(sel.nms) + ncol(analSet$meta.mat.all) > 9){
-    max.col <- 9 - ncol(analSet$meta.mat.all);
+  # note, max 12 data columns can be displayed (at most 7 studies with the 5 meta columns)
+  if(length(sel.nms) + ncol(analSet$meta.mat.all) > 12){
+    max.col <- 12 - ncol(analSet$meta.mat.all);
     sel.nms <- sel.nms[1:max.col];
   }
 
@@ -275,10 +276,10 @@ GetMetaResultMatrix<-function(single.type="fc"){
     dat.mat <- analSet$pval.mat;
   }
 
-  # note, max 9 data columns can be displayed
-  if(ncol(dat.mat) + ncol(analSet$meta.mat.all) > 9){
-    max.col <- 9 - ncol(analSet$meta.mat.all);
-    dat.mat <- dat.mat[,1:max.col];
+  # note, max 12 data columns can be displayed (at most 7 studies with the 5 meta columns)
+  if(ncol(dat.mat) + ncol(analSet$meta.mat.all) > 12){
+    max.col <- 12 - ncol(analSet$meta.mat.all);
+    dat.mat <- dat.mat[,1:max.col, drop=FALSE];
   }
   meta.mat2 <- cbind(dat.mat, analSet$meta.mat.all);
 

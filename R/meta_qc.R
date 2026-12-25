@@ -84,7 +84,7 @@ PlotMetaPCA <- function(imgNm, dpi, format, factor="NA"){
   pd <- list(panels = fig.list, legend_rows = legend_rows, h = h, nrows = nrows);
   DrawMetaPCA(pd, img.base, format);
   .ov_plot_data(imgNm, pd, "DrawMetaPCA", list(imgNm = img.base, format = format));
-  invisible(NULL)
+  return(1)
 }
 
 # Draws the meta-analysis PCA overview from its plot data alone (pd: panels (each df, xl, yl, title or empty, title), legend_rows, h, nrows).
@@ -194,7 +194,7 @@ PlotMetaDensity <- function(imgNm, dpi=default.dpi, format="png", factor=""){
   pd <- list(panels = fig.list, h = h, nrows = nrows);
   DrawMetaDensity(pd, img.base, format);
   .ov_plot_data(imgNm, pd, "DrawMetaDensity", list(imgNm = img.base, format = format));
-  invisible(NULL)
+  return(1)
 }
 
 # Draws the meta-analysis density overview from its plot data alone (pd: panels (each df (ind, values, class), title or empty, title), h, nrows).
