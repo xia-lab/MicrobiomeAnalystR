@@ -81,7 +81,20 @@ MMPSetOmicsType <- function(mbSetObj = NA, omics){
   }
   if(any(is.infinite(mat))) stop("The ", what, " table has infinite values.", call. = FALSE);
   attr(mat, "dropped") <- sum(!keep);
+  attr(mat, "unannotated") <- .mmp_unannotated_share(do.call(cbind, vals), keep, raw.id);
   mat;
+}
+
+# Share of each sample's abundance in community-level rows without a KO id (UNMAPPED, UNGROUPED, gene families
+# with no KO), the rows .mmp_ko_matrix leaves out. NULL when the table has none: a table of KO rows only cannot tell
+# how much of the community its KOs cover. Rows with "|" split a row by species and are not counted twice.
+.mmp_unannotated_share <- function(vals, keep, raw.id){
+  community <- !grepl("|", raw.id, fixed = TRUE);
+  if(!any(!keep & community)) return(NULL);
+  v <- vals[community, , drop = FALSE]; v[is.na(v) | v < 0] <- 0;
+  tot <- colSums(v);
+  out <- colSums(v[!keep[community], , drop = FALSE]) / tot;
+  out[tot > 0];
 }
 
 .mmp_check_values <- function(mat, omics, normalized, what){
@@ -114,6 +127,7 @@ MMPReadExpression <- function(mbSetObj = NA, fileName, omics, normalized = FALSE
   }, error = function(e){ AddErrMsg(conditionMessage(e)); NULL; });
   if(is.null(mat)) return(0);
   dropped <- attr(mat, "dropped"); attr(mat, "dropped") <- NULL;
+  mbSetObj$dataSet$unann.expr <- if(normalized) NULL else attr(mat, "unannotated"); attr(mat, "unannotated") <- NULL;
   mbSetObj$micOmics <- omics;
   mbSetObj$micDataType <- "ko";
   mbSetObj$dataSet$name <- basename(fileName);
@@ -139,6 +153,7 @@ MMPReadGeneTable <- function(mbSetObj = NA, fileName){
   }, error = function(e){ AddErrMsg(conditionMessage(e)); NULL; });
   if(is.null(mat)) return(0);
   mbSetObj$dataSet$n.dropped.gene <- attr(mat, "dropped"); attr(mat, "dropped") <- NULL;
+  mbSetObj$dataSet$unann.gene <- attr(mat, "unannotated"); attr(mat, "unannotated") <- NULL;
   mbSetObj$dataSet$mmp.gene <- mat;
   mbSetObj$analSet$mmp.expr <- NULL;
   return(.set.mbSetObj(mbSetObj));
@@ -424,8 +439,8 @@ MMPCompareProteome <- function(mbSetObj = NA, plvl = 0.05){
   md[smp, , drop = FALSE];
 }
 
-#' Check that the expression, metagenome and metadata tables belong together
-#' @return named vector of counts
+#' Check that the expression, metagenome, metadata and (if uploaded) metabolomics tables belong together
+#' @return named vector of counts and shares, one entry per row of the integrity page
 MMPExprIntegrity <- function(mbSetObj = NA){
   mbSetObj <- .get.mbSetObj(mbSetObj);
   .mmp_expr_need(mbSetObj);
@@ -437,10 +452,105 @@ MMPExprIntegrity <- function(mbSetObj = NA){
   e2 <- e[kos, rownames(md), drop = FALSE]; g2 <- g[kos, rownames(md), drop = FALSE];
   e.mis <- if(normalized) is.na(e2) else is.na(e2) | e2 <= 0;
   pct <- function(x) paste0(round(100 * mean(x), 1), "%");
-  c(expr_samples = ncol(e), gene_samples = ncol(g), meta_samples = nrow(mbSetObj$dataSet$sample_data), matched = nrow(md),
-    expr_kos = nrow(e), gene_kos = nrow(g), shared_kos = length(kos),
-    expr_dropped = mbSetObj$dataSet$n.dropped.expr, gene_dropped = mbSetObj$dataSet$n.dropped.gene,
-    expr_undetected = pct(e.mis), gene_undetected = pct(g2 <= 0), expr_without_gene = pct(!e.mis & g2 <= 0));
+  share <- function(x){
+    if(is.null(x) || !length(x)) return("not in the table");
+    q <- round(100 * stats::quantile(x, c(0, .5, 1)), 1);
+    paste0(q[2], "% (", q[1], "-", q[3], "%)");
+  }
+  out <- c(expr_samples = ncol(e), gene_samples = ncol(g), meta_samples = nrow(mbSetObj$dataSet$sample_data), matched = nrow(md),
+           expr_kos = nrow(e), gene_kos = nrow(g), shared_kos = length(kos),
+           expr_dropped = mbSetObj$dataSet$n.dropped.expr, gene_dropped = mbSetObj$dataSet$n.dropped.gene,
+           expr_unannotated = share(mbSetObj$dataSet$unann.expr), gene_unannotated = share(mbSetObj$dataSet$unann.gene),
+           expr_undetected = pct(e.mis), gene_undetected = pct(g2 <= 0), expr_without_gene = pct(!e.mis & g2 <= 0));
+  met <- mbSetObj$dataSet$metabolomics$data.orig;
+  if(!is.null(met)){
+    out <- c(out, met_samples = ncol(met), met_features = nrow(met), met_matched = length(intersect(colnames(met), rownames(md))),
+             met_undetected = pct(is.na(met) | met <= 0));
+  }
+  ref <- .mmp_reference(mbSetObj, md);
+  c(out, ref_hk_found = paste0(ref$n.hk, " of ", length(.mmp_ref_housekeeping)), ref_ribo_found = paste0(ref$n.ribo, " of ", length(.mmp_ref_ribosomal)),
+    ref_samples = sum(is.finite(ref$table$Housekeeping_offset)),
+    ref_hk_offset = if(any(is.finite(ref$table$Housekeeping_offset))) {
+      q <- round(stats::quantile(ref$table$Housekeeping_offset, c(0, .5, 1), na.rm = TRUE), 2); paste0(q[2], " (", q[1], " to ", q[3], ")") } else "not enough housekeeping genes",
+    ref_growth = if(any(is.finite(ref$table$Growth_index))) {
+      q <- round(stats::quantile(ref$table$Growth_index, c(0, .5, 1), na.rm = TRUE), 2); paste0(q[2], " (", q[1], " to ", q[3], ")") } else "not enough reference genes");
+}
+
+######################### second reference: housekeeping genes #########################
+
+# Per-copy ratios are centred on the median KO of each sample, which assumes the typical KO is not expressed more per
+# copy in one group than in another. Genes every bacterium carries once and expresses steadily give a second reference:
+# if their per-copy ratio sits at different heights in different groups, the centring and the housekeeping genes
+# disagree, and a per-copy difference of that size across all KOs may be a shift of the whole community, not of the
+# KOs. Ribosomal proteins track growth rate rather than copy number; ribosomal minus housekeeping is a growth index.
+# Non-ribosomal single-copy genes (as used by MUSiCC and AMPHORA), named as such in the KO dictionary:
+.mmp_ref_housekeeping <- c(pheS = "K01889", argS = "K01887", rpoB = "K03043", rpoC = "K03046", serS = "K01875", secY = "K03076",
+                           rpoA = "K03040", cysS = "K01883", leuS = "K01869", valS = "K01873", ffh = "K03106", ftsY = "K03110",
+                           recA = "K03553", hisS = "K01892", ileS = "K01870", tyrS = "K01866", alaS = "K01872");
+# Bacterial ribosomal proteins (L1-L36, L7/L12, S1-S21):
+.mmp_ref_ribosomal <- c("K02863", "K02864", "K02867", "K02871", "K02874", "K02876", "K02878", "K02879", "K02881", "K02884",
+                        "K02886", "K02887", "K02888", "K02890", "K02892", "K02895", "K02897", "K02899", "K02902", "K02904",
+                        "K02906", "K02907", "K02909", "K02911", "K02913", "K02914", "K02916", "K02919", "K02926", "K02931",
+                        "K02933", "K02935", "K02939", "K02945", "K02946", "K02948", "K02950", "K02952", "K02954", "K02956",
+                        "K02959", "K02961", "K02963", "K02965", "K02967", "K02968", "K02970", "K02982", "K02986", "K02988",
+                        "K02990", "K02992", "K02994", "K02996");
+.mmp_ref_min <- c(hk = 5L, ribo = 10L);
+
+# per sample: median per-copy ratio of the housekeeping and of the ribosomal genes, after the usual centring
+.mmp_reference <- function(mbSetObj, md = .mmp_expr_meta(mbSetObj)){
+  smp <- rownames(md);
+  r <- .mmp_expr_ratio(mbSetObj$dataSet$data.orig[, smp, drop = FALSE], mbSetObj$dataSet$mmp.gene[, smp, drop = FALSE],
+                       mbSetObj$micOmics, .is.normalized.input(mbSetObj))$ratio;
+  med <- function(ids, min.n){
+    ids <- intersect(ids, rownames(r));
+    m <- r[ids, , drop = FALSE];
+    n <- colSums(is.finite(m));
+    v <- apply(m, 2, function(x) if(sum(is.finite(x))) stats::median(x, na.rm = TRUE) else NA_real_);
+    v[n < min.n] <- NA_real_;
+    list(v = v, n = n, found = length(ids));
+  }
+  hk <- med(.mmp_ref_housekeeping, .mmp_ref_min[["hk"]]); rb <- med(.mmp_ref_ribosomal, .mmp_ref_min[["ribo"]]);
+  tab <- data.frame(Sample = smp, Housekeeping_genes = hk$n, Housekeeping_offset = round(hk$v, 3),
+                    Ribosomal_genes = rb$n, Ribosomal_offset = round(rb$v, 3), Growth_index = round(rb$v - hk$v, 3),
+                    check.names = FALSE, stringsAsFactors = FALSE);
+  list(table = tab, n.hk = hk$found, n.ribo = rb$found);
+}
+
+#' The housekeeping reference of every sample (mmp_reference_check.csv)
+MMPExprReference <- function(mbSetObj = NA){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  .mmp_expr_need(mbSetObj);
+  tab <- .mmp_reference(mbSetObj)$table;
+  fast.write(tab, file = "mmp_reference_check.csv", row.names = FALSE);
+  tab;
+}
+
+#' For each grouping column: do the housekeeping genes sit at the same per-copy height in every group?
+#' @return one row per column: groups, median offset per group, largest difference, Kruskal-Wallis P, verdict
+MMPExprReferenceByFactor <- function(mbSetObj = NA){
+  mbSetObj <- .get.mbSetObj(mbSetObj);
+  .mmp_expr_need(mbSetObj);
+  md <- .mmp_expr_meta(mbSetObj);
+  tab <- .mmp_reference(mbSetObj, md)$table;
+  fac <- tryCatch(MMPExprFactors(mbSetObj), error = function(e) character());
+  rows <- lapply(fac, function(f){
+    g <- md[[f]]; ok <- is.finite(tab$Housekeeping_offset) & !is.na(g);
+    tb <- table(g[ok]); lv <- names(tb)[tb >= 3];
+    ok <- ok & g %in% lv;
+    if(length(lv) < 2) return(NULL);
+    m <- tapply(tab$Housekeeping_offset[ok], g[ok], stats::median);
+    m <- m[lv];
+    p <- tryCatch(stats::kruskal.test(tab$Housekeeping_offset[ok], factor(g[ok]))$p.value, error = function(e) NA_real_);
+    d <- max(m) - min(m);
+    verdict <- if(is.finite(p) && p < 0.05 && d >= 0.25) "disagree" else "agree";
+    data.frame(Factor = f, Groups = paste(paste0(lv, " ", sprintf("%+.2f", m)), collapse = "; "),
+               Difference = sprintf("%.2f", d), P_value = if(is.finite(p)) signif(p, 2) else NA, Verdict = verdict,
+               stringsAsFactors = FALSE);
+  });
+  rows <- do.call(rbind, rows[!vapply(rows, is.null, logical(1))]);
+  if(is.null(rows)) rows <- data.frame(Factor = character(), Groups = character(), Difference = character(),
+                                       P_value = numeric(), Verdict = character(), stringsAsFactors = FALSE);
+  rows;
 }
 
 #' Discrete metadata columns with two or more groups of at least three matched samples
