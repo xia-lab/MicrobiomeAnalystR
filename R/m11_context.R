@@ -164,13 +164,33 @@ M11ReadAbundance <- function(file, file.name, meta = "", meta.name = ""){
 
 # Names at the chosen rank. MetaPhlAn ("|") tables repeat the abundance of each clade at every rank, so only the rows
 # that end at the rank are used; a ";" lineage describes one feature, so features of the same name are added.
+# A "|" lineage without rank prefixes (Meteor2: msp|kingdom|phylum|class|order|family|genus|species) is one genome
+# per row and is read by position: the last field is the species, the field before it the genus.
+.m11_pipe_plain <- function(taxa) grepl("|", taxa, fixed = TRUE) & !grepl("(^|\\|)[a-z]__", taxa);
 .m11_names_at <- function(taxa, level){
   pre <- if(level == "Species") "s__" else "g__";
-  pipe <- grepl("|", taxa, fixed = TRUE) | (any(grepl("|", taxa, fixed = TRUE)) & grepl("^[a-z]__", taxa));
-  semi <- !pipe & grepl(";", taxa, fixed = TRUE);
+  plainpipe <- .m11_pipe_plain(taxa);
+  pipe <- !plainpipe & (grepl("|", taxa, fixed = TRUE) | (any(grepl("|", taxa, fixed = TRUE)) & grepl("^[a-z]__", taxa)));
+  semi <- !pipe & !plainpipe & grepl(";", taxa, fixed = TRUE);
   out <- taxa;
+  if(any(plainpipe)){
+    f <- strsplit(taxa[plainpipe], "|", fixed = TRUE);
+    out[plainpipe] <- vapply(f, function(p){
+      p <- trimws(p); n <- length(p);
+      v <- if(level == "Species") p[n] else if(n >= 3) p[n - 1] else sub(" .*$", "", p[n]);   # id|species: genus from the name
+      if(is.na(v) || !nzchar(v) || grepl("^(unclassified|unknown|NA)$", v, ignore.case = TRUE)) NA_character_ else v;
+    }, "");
+  }
   last <- sub("^.*\\|", "", taxa);
   out[pipe] <- ifelse(startsWith(last[pipe], pre), sub("^[a-z]__", "", last[pipe]), NA);
+  # a table that lists only deeper rows (species, or strains) has no row ending at the rank: read the rank from
+  # inside those rows instead; rows of the same name are then added, as for one feature per row
+  if(any(pipe) && all(is.na(out[pipe]))){
+    hit <- regmatches(taxa[pipe], regexpr(paste0("(^|\\|)", pre, "[^|]+"), taxa[pipe]));
+    got <- grepl(paste0("(^|\\|)", pre, "[^|]+"), taxa[pipe]);
+    tmp <- rep(NA_character_, sum(pipe)); tmp[got] <- sub(paste0("^\\|?", pre), "", hit);
+    out[pipe] <- tmp;
+  }
   if(any(semi)){
     out[semi] <- vapply(strsplit(taxa[semi], ";", fixed = TRUE), function(p){
       p <- trimws(p); h <- p[startsWith(p, pre)];
@@ -180,7 +200,7 @@ M11ReadAbundance <- function(file, file.name, meta = "", meta.name = ""){
       if(nzchar(v)) v else NA_character_;
     }, "");
   }
-  plain <- !pipe & !semi;
+  plain <- !pipe & !semi & !plainpipe;
   if(level == "Genus") out[plain] <- sub("^([^ ]+) .*$", "\\1", sub("^([A-Z][a-z]+)_([a-z].*)$", "\\1 \\2",
                                                                    sub("^[a-z]__", "", taxa[plain])));
   gsub("_", " ", out);
@@ -197,7 +217,8 @@ M11ReadAbundance <- function(file, file.name, meta = "", meta.name = ""){
   keep <- !is.na(nm) & nzchar(nm);
   if(sum(keep) < 2) stop("The table has fewer than two taxa named at ", tolower(level), " level.", call. = FALSE);
   m <- rowsum(set$tab[keep, , drop = FALSE], nm[keep]);
-  tot <- if(any(grepl("|", set$taxa, fixed = TRUE))) colSums(m) else colSums(set$tab);
+  metaphlan <- grepl("|", set$taxa, fixed = TRUE) & !.m11_pipe_plain(set$taxa);
+  tot <- if(any(metaphlan)) colSums(m) else colSums(set$tab);   # MetaPhlAn: the rows at this rank, without double counting
   if(any(tot <= 0)) stop("These samples have no taxon at ", tolower(level), " level: ",
                          .m11_some(colnames(m)[tot <= 0]), ".", call. = FALSE);
   m <- m[rowSums(m) > 0, , drop = FALSE];
