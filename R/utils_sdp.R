@@ -696,9 +696,13 @@ PerformKOEnrichAnalysis_KO01100 <- function(mbSetObj, category, contain="all",fi
   genemat <- as.data.frame(t(otu_table(mbSetObj$dataSet$norm.phyobj)), check.names=FALSE);
 
   hits <- lapply(current.mset, function(x){x[x %in% colnames(genemat)]});
+  if(sum(lengths(hits)) == 0){ # a table without KOs, such as MetaCyc pathways or Meteor2 modules: globaltest would stop
+    AddErrMsg("No KEGG orthologs (KO) were found in the data, so KEGG pathways cannot be tested.");
+    return(if(.on.public.web) 0 else mbSetObj); # the caller stores this value when run as a package
+  }
   set.num <- if(exists("current.mset.size") && length(current.mset.size) == length(current.mset)) current.mset.size else unlist(lapply(current.mset, length), use.names = FALSE);
 
-  bridge_in <- paste0(tempdir(), "/bridge_", paste0(sample(letters,6,replace=TRUE), collapse=""), "_in.qs")
+  bridge_in <- .bridge_file()
   bridge_out <- sub("_in.qs", "_out.qs", bridge_in)
   ov_qs_save(list(cls=phenotype, data=genemat, subsets=hits, set.num=set.num, hits=hits),
             bridge_in, preset = "fast")
@@ -736,7 +740,7 @@ PerformKOEnrichAnalysis_KO01100 <- function(mbSetObj, category, contain="all",fi
   # Process results (what .save.global.res did)
   if(all(c(length(my.res)==1, is.na(my.res)))){
     AddErrMsg("No match was found to the selected metabolite set library!");
-    return(0);
+    return(if(.on.public.web) 0 else mbSetObj); # the caller stores this value when run as a package
   }
 
   nms <- rownames(my.res);

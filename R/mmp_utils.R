@@ -2037,7 +2037,7 @@ PerformTuneEnrichAnalysis <- function(mbSetObj, dataType,category, file.nm,conta
     return(list(my.res=NA, subsets=hits, filenm=file.nm, category=category, curr.mset=current.set))
   }
 
-  bridge_in <- paste0(tempdir(), "/bridge_", paste0(sample(letters,6,replace=TRUE), collapse=""), "_in.qs")
+  bridge_in <- .bridge_file()
   bridge_out <- sub("_in.qs", "_out.qs", bridge_in)
   ov_qs_save(list(cls=phenotype, data=datmat, subsets=hits, set.num=set.num, hits=hits),
             bridge_in, preset = "fast")

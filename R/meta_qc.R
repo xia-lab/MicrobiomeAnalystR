@@ -245,7 +245,7 @@ ApplyMetaAutoScale <- function(apply="true"){
 
 PerformBatchCorrection <- function(){
     # MMUPHin batch correction — runs in isolated subprocess for memory safety
-    bridge_in <- paste0(tempdir(), "/bridge_", paste0(sample(letters,6,replace=TRUE), collapse=""), "_in.qs")
+    bridge_in <- .bridge_file()
     bridge_out <- sub("_in.qs", "_out.qs", bridge_in)
     ov_qs_save(list(placeholder = TRUE), bridge_in, preset = "fast")
     on.exit(unlink(c(bridge_in, bridge_out)), add = TRUE)

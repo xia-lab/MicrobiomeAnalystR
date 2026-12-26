@@ -522,7 +522,7 @@ if(case==1){
                  filtered_data_norm=filtered_data_norm);
 
   # Run MaAsLin2 computation via bridge
-  bridge_in <- paste0(tempdir(), "/bridge_", paste0(sample(letters,6,replace=TRUE), collapse=""), "_in.qs")
+  bridge_in <- .bridge_file()
   bridge_out <- sub("_in.qs", "_out.qs", bridge_in)
   ov_qs_save(list(features=dat.in$features, metadata=dat.in$metadata,
                   model=dat.in$model, formula=dat.in$formula,

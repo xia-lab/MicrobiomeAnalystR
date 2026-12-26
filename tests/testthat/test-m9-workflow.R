@@ -163,7 +163,8 @@ test_that("donor and recipient pairs come from pair_id and role", {
     expect_equal(env$M9HasRoles(), "yes")
     env$M9SetStrainSettings(1e-4, 50, c("donor", "V1", "V2", "V3"), "V1", "V2", "V1")
     r <- env$M9ComputeTransmission()
-    expect_equal(unname(r["pairs"]), 6)          # donor D1 with the 6 samples of S1 and S2
+    expect_equal(unname(r["pairs"]), 2)          # donor D1 with S1 and S2 after transplantation (V2)
+    expect_equal(unname(r["baseline_pairs"]), 2) # and before it (V1), counted apart
     t <- env$M9GetTransmissionTable()
     expect_equal(t$recipient[t$status == "Same strain"], c("S1_V2", "S1_V2"))
     expect_equal(env$M9PlotTransmission("m9_trans_0"), "OK")

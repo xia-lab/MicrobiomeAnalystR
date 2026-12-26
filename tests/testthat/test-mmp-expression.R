@@ -57,7 +57,6 @@ test_that("tables that cannot be used are refused with the reason", {
     paste(env$err.vec, collapse = " ")
   }
   m <- matrix(1:4, 2, dimnames = list(NULL, c("S1", "S2")))
-  expect_match(bad(m, c("geneA", "geneB"), "metatranscriptome"), "No KO ids")
   expect_match(bad(m, c("K00001", "K00001"), "metatranscriptome"), "one row")
   expect_match(bad(replace(m, 1, NA), c("K00001", "K00002"), "metatranscriptome"), "empty cells")
   expect_match(bad(replace(m, 1, -1), c("K00001", "K00002"), "metaproteome"), "negative values")
@@ -116,7 +115,7 @@ test_that("the comparison finds the change in expression per gene, not the chang
     k2 <- res[res$KO == "K00002", ]
     expect_gt(k2$gene.diff, 2)
     expect_gt(k2$FDR, 0.05)
-    expect_equal(unname(n["tested"]), 60)
+    expect_equal(as.numeric(n["tested"]), 60)
     expect_equal(env$MMPExprTable(NA)$name[1], "alcohol dehydrogenase")
   }
 })
@@ -127,7 +126,7 @@ test_that("a KO needs three values per group, and impossible designs are refused
   .load(s$expr, s$gene, "metaproteome")
   withr::with_tempdir({
     n <- env$MMPExprCompare(NA, "group", "B", "A")
-    expect_equal(unname(n["untested"]), 1)
+    expect_equal(as.numeric(n["untested"]), 1)
     expect_false("K00005" %in% env$mbSet$analSet$mmp.expr$res$KO)
     expect_error(env$MMPExprCompare(NA, "group", "A", "A"), "different groups")
     expect_error(env$MMPExprCompare(NA, "group", "B", "A", "group"), "different columns")

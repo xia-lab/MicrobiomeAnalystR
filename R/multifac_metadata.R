@@ -191,7 +191,7 @@ SetMetaAttributes <- function(mbSetObj=NA, init = 1){
   mbSetObj$msgSet$metacheck.msg <- msg;
   if(length(cls.vec)==1){
     sample_data[,cls.vec] = as.numeric(as.character(sample_data[,cls.vec]))
-  }else{
+  }else if(length(cls.vec) > 1){ # none: nothing to convert, and apply() stops on a table without columns
     sample_data[,cls.vec] <- apply(sample_data[,cls.vec], 2, function(x){as.numeric(as.character(x))})
   }
   mbSetObj$dataSet$sample_data <- sample_data

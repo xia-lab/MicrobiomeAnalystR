@@ -894,13 +894,23 @@ run_func_via_microservice <- function(func, args = list(), timeout_sec = 60, all
 }
 
 
+# A new file name for passing data to a subprocess. All Rserve sessions share one tempdir(), and set.seed() in the
+# analyses makes sample() return the same letters in each of them, so a random name could belong to two users at
+# once. The process id keeps the sessions apart and the counter the calls within one; no random number is drawn.
+.bridge_file <- local({
+  n <- 0L
+  function(dir = tempdir()) {
+    n <<- n + 1L
+    file.path(dir, paste0("bridge_", Sys.getpid(), "_", format(as.numeric(Sys.time()) * 1000, digits = 15, scientific = FALSE), "_", n, "_in.qs"))
+  }
+})
+
 rsclient_isolated_exec <- function(func_body, input_data, packages = character(0),
                                    timeout = 180, output_type = "qs", allow_fallback = TRUE) {
   bridge_tmp <- file.path(tempdir(), "rsclient_bridge")
   if (!dir.exists(bridge_tmp)) dir.create(bridge_tmp, recursive = TRUE)
-  uid <- paste0(sample(letters, 6), collapse = "")
-  input_path <- file.path(bridge_tmp, paste0(uid, "_in.qs"))
-  output_path <- file.path(bridge_tmp, paste0(uid, "_out.qs"))
+  input_path <- .bridge_file(bridge_tmp)
+  output_path <- sub("_in.qs$", "_out.qs", input_path)
   ov_qs_save(input_data, input_path, preset = "fast"); Sys.sleep(0.02)
   on.exit({ for (p in c(input_path, output_path)) if (file.exists(p)) unlink(p) }, add = TRUE)
   result <- run_func_via_microservice(

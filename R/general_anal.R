@@ -1300,7 +1300,7 @@ PerformRNAseqDE<-function(mbSetObj, opts, p.lvl, variable, shotgunid, taxrank, f
     return(0);
   }
 
-  bridge_in <- paste0(tempdir(), "/bridge_", paste0(sample(letters,6,replace=TRUE), collapse=""), "_in.qs")
+  bridge_in <- .bridge_file()
   bridge_out <- sub("_in.qs", "_out.qs", bridge_in)
   # Blocking factor, resolved in THIS process: the analysis runs in a microservice subprocess,
   # which does not inherit the parent's options or globals, so it must travel in the payload.
