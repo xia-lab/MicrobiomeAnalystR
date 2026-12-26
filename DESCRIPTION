@@ -52,7 +52,6 @@ Imports:
     lmerTest
 Suggests: 
     RSpectra,
-    DRomics,
     ANCOMBC,
     DBI,
     duckdb,

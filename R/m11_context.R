@@ -119,26 +119,11 @@ M11ListCatalogues <- function(){
              modules = as.character(m[ord]), stringsAsFactors = FALSE, row.names = NULL);
 }
 
-.m11_wide <- function(path, name, what){
-  sep <- if(grepl("\\.csv$", name, ignore.case = TRUE)) "," else "\t";
-  x <- tryCatch(utils::read.table(path, header = TRUE, sep = sep, quote = '"', comment.char = "", check.names = FALSE,
-                                  colClasses = "character", na.strings = c("", "NA", "NaN"), fileEncoding = "UTF-8-BOM"),
-                error = function(e) stop("The ", what, " could not be read: ", conditionMessage(e), call. = FALSE));
-  if(ncol(x) < 2) stop("The ", what, " has one column. Use tabs in .txt or .tsv files and commas in .csv files.", call. = FALSE);
-  id <- trimws(x[[1]]);
-  if(anyNA(id)) stop("The ", what, " has an empty name in its first column.", call. = FALSE);
-  if(anyDuplicated(id)) stop("The ", what, " lists these names more than once: ", .m11_some(id[duplicated(id)]), ".", call. = FALSE);
-  names(x) <- trimws(names(x));
-  if(anyDuplicated(names(x))) stop("The ", what, " has repeated column names: ", .m11_some(names(x)[duplicated(names(x))]), ".", call. = FALSE);
-  x <- x[-1]; rownames(x) <- id;
-  x;
-}
-
 #' Read an abundance table (taxa in rows, samples in columns) and, optionally, its sample metadata
 #' @return Named vector: taxa, samples
 M11ReadAbundance <- function(file, file.name, meta = "", meta.name = ""){
   if(exists(".m11.set", envir = .GlobalEnv)) rm(".m11.set", envir = .GlobalEnv);
-  x <- .m11_wide(file, file.name, "abundance table");
+  x <- .sr_read_wide(file, file.name, "abundance table");
   m <- suppressWarnings(vapply(x, as.numeric, numeric(nrow(x))));
   m <- matrix(m, nrow(x), dimnames = list(rownames(x), names(x)));
   bad <- which(is.na(m) & !is.na(as.matrix(x)), arr.ind = TRUE);
@@ -150,7 +135,7 @@ M11ReadAbundance <- function(file, file.name, meta = "", meta.name = ""){
   if(nrow(m) < 2) stop("The abundance table has fewer than two taxa.", call. = FALSE);
   md <- NULL;
   if(nzchar(meta)){
-    md <- .m11_wide(meta, meta.name, "sample metadata");
+    md <- .sr_read_wide(meta, meta.name, "sample metadata");
     both <- intersect(colnames(m), rownames(md));
     if(length(both) < 2) stop("The sample names of the abundance table and the metadata do not match.", call. = FALSE);
     dropped <- setdiff(colnames(m), both);
@@ -162,49 +147,8 @@ M11ReadAbundance <- function(file, file.name, meta = "", meta.name = ""){
   c(taxa = nrow(m), samples = ncol(m));
 }
 
-# Names at the chosen rank. MetaPhlAn ("|") tables repeat the abundance of each clade at every rank, so only the rows
-# that end at the rank are used; a ";" lineage describes one feature, so features of the same name are added.
-# A "|" lineage without rank prefixes (Meteor2: msp|kingdom|phylum|class|order|family|genus|species) is one genome
-# per row and is read by position: the last field is the species, the field before it the genus.
-.m11_pipe_plain <- function(taxa) grepl("|", taxa, fixed = TRUE) & !grepl("(^|\\|)[a-z]__", taxa);
-.m11_names_at <- function(taxa, level){
-  pre <- if(level == "Species") "s__" else "g__";
-  plainpipe <- .m11_pipe_plain(taxa);
-  pipe <- !plainpipe & (grepl("|", taxa, fixed = TRUE) | (any(grepl("|", taxa, fixed = TRUE)) & grepl("^[a-z]__", taxa)));
-  semi <- !pipe & !plainpipe & grepl(";", taxa, fixed = TRUE);
-  out <- taxa;
-  if(any(plainpipe)){
-    f <- strsplit(taxa[plainpipe], "|", fixed = TRUE);
-    out[plainpipe] <- vapply(f, function(p){
-      p <- trimws(p); n <- length(p);
-      v <- if(level == "Species") p[n] else if(n >= 3) p[n - 1] else sub(" .*$", "", p[n]);   # id|species: genus from the name
-      if(is.na(v) || !nzchar(v) || grepl("^(unclassified|unknown|NA)$", v, ignore.case = TRUE)) NA_character_ else v;
-    }, "");
-  }
-  last <- sub("^.*\\|", "", taxa);
-  out[pipe] <- ifelse(startsWith(last[pipe], pre), sub("^[a-z]__", "", last[pipe]), NA);
-  # a table that lists only deeper rows (species, or strains) has no row ending at the rank: read the rank from
-  # inside those rows instead; rows of the same name are then added, as for one feature per row
-  if(any(pipe) && all(is.na(out[pipe]))){
-    hit <- regmatches(taxa[pipe], regexpr(paste0("(^|\\|)", pre, "[^|]+"), taxa[pipe]));
-    got <- grepl(paste0("(^|\\|)", pre, "[^|]+"), taxa[pipe]);
-    tmp <- rep(NA_character_, sum(pipe)); tmp[got] <- sub(paste0("^\\|?", pre), "", hit);
-    out[pipe] <- tmp;
-  }
-  if(any(semi)){
-    out[semi] <- vapply(strsplit(taxa[semi], ";", fixed = TRUE), function(p){
-      p <- trimws(p); h <- p[startsWith(p, pre)];
-      v <- if(length(h)) sub("^[a-z]__", "", h[1]) else "";
-      g <- sub("^g__", "", c(p[startsWith(p, "g__")], "")[1]);
-      if(level == "Species" && nzchar(v) && !grepl("[ _]", v) && nzchar(g)) v <- paste(g, v);
-      if(nzchar(v)) v else NA_character_;
-    }, "");
-  }
-  plain <- !pipe & !semi & !plainpipe;
-  if(level == "Genus") out[plain] <- sub("^([^ ]+) .*$", "\\1", sub("^([A-Z][a-z]+)_([a-z].*)$", "\\1 \\2",
-                                                                   sub("^[a-z]__", "", taxa[plain])));
-  gsub("_", " ", out);
-}
+# Names at the chosen rank, with "_" as a space (.sr_names_at in sr_taxa_table.R).
+.m11_names_at <- function(taxa, level) gsub("_", " ", .sr_names_at(taxa, level));
 
 .m11_default_level <- function(taxa){
   sp <- .m11_names_at(taxa, "Species");
@@ -217,7 +161,7 @@ M11ReadAbundance <- function(file, file.name, meta = "", meta.name = ""){
   keep <- !is.na(nm) & nzchar(nm);
   if(sum(keep) < 2) stop("The table has fewer than two taxa named at ", tolower(level), " level.", call. = FALSE);
   m <- rowsum(set$tab[keep, , drop = FALSE], nm[keep]);
-  metaphlan <- grepl("|", set$taxa, fixed = TRUE) & !.m11_pipe_plain(set$taxa);
+  metaphlan <- grepl("|", set$taxa, fixed = TRUE) & !.sr_pipe_plain(set$taxa);
   tot <- if(any(metaphlan)) colSums(m) else colSums(set$tab);   # MetaPhlAn: the rows at this rank, without double counting
   if(any(tot <= 0)) stop("These samples have no taxon at ", tolower(level), " level: ",
                          .m11_some(colnames(m)[tot <= 0]), ".", call. = FALSE);
@@ -235,8 +179,11 @@ M11ReadAbundance <- function(file, file.name, meta = "", meta.name = ""){
   species <- c(sp$species, nc$ncbi_species_name);
   genus <- c(sp$genus, nc$ncbi_genus_name);
   pair <- function(nm, id){
-    ok <- !is.na(nm) & nzchar(nm) & !grepl("^(sp\\.?|unclassified)$", nm, ignore.case = TRUE);
-    split(id[ok], .m11_flat(nm[ok]));
+    # words that name no taxon, compared flattened: the catalogues also write "unclassified " with a space, and genomes
+    # under that word have nothing in common with a user's unclassified reads
+    key <- .m11_flat(nm);
+    ok <- !is.na(nm) & !key %in% c("", "sp", "unclassified", "unknown", "uncultured", "unassigned", "bacterium");
+    split(id[ok], key[ok]);
   }
   list(species = pair(species, rep(msp, 2)), genus = pair(genus, rep(msp, 2)), msp = msp,
        lineage = stats::setNames(sp$gtdb_r226_classification, msp));

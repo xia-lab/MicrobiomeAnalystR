@@ -147,3 +147,20 @@ test_that("the linear model equals lm on a complete table and accepts a blocking
   expect_equal(nrow(b), 40)
   expect_error(env$.mmp_limma(y, md[1:10, , drop = FALSE], "group", "B", "A"))
 })
+
+test_that("a curved trend is labelled by its shape, read only at the sampled values", {
+  x <- c(0, 1, 2, 3, 4, 5, 6)
+  f <- cbind(up = x, down = -x, peak = -(x - 3)^2, dip = (x - 3)^2, shoulder = c(0, 1, 2, 3, 4, 4.4, 4), gone = NA)
+  expect_equal(unname(env$.mmp_curve_shape(f)), c("rises", "falls", "peaks", "dips", "rises", NA))
+  set.seed(5)
+  d <- stats::setNames(seq(0, 100, length.out = 30), paste0("S", 1:30))
+  m <- matrix(rnorm(40 * 30, 0, 0.3), 40, dimnames = list(sprintf("K%05d", 1:40), names(d)))
+  m[1, ] <- m[1, ] + d / 20; m[2, ] <- m[2, ] - d / 20
+  m[3, ] <- m[3, ] - (d - 50)^2 / 500; m[4, ] <- m[4, ] + (d - 50)^2 / 500
+  md <- data.frame(site = rep(c("a", "b"), 15), row.names = names(d))
+  r <- env$.mmp_limma_trend(m, md, d, "curve", character(), character(), "NA", 3L)
+  expect_equal(r$Shape[1:4], c("rises", "falls", "peaks", "dips"))
+  expect_true(all(r$FDR[1:4] < 0.001))
+  # also with a covariate
+  expect_equal(env$.mmp_limma_trend(m, md, d, "curve", "site", character(), "NA", 3L)$Shape[1:4], c("rises", "falls", "peaks", "dips"))
+})

@@ -44,21 +44,6 @@
                type = format, bg = "white");
 }
 
-.m12_wide <- function(path, name, what){
-  sep <- if(grepl("\\.csv$", name, ignore.case = TRUE)) "," else "\t";
-  x <- tryCatch(utils::read.table(path, header = TRUE, sep = sep, quote = '"', comment.char = "", check.names = FALSE,
-                                  colClasses = "character", na.strings = c("", "NA", "NaN"), fileEncoding = "UTF-8-BOM"),
-                error = function(e) stop("The ", what, " could not be read: ", conditionMessage(e), call. = FALSE));
-  if(ncol(x) < 2) stop("The ", what, " has one column. Use tabs in .txt or .tsv files and commas in .csv files.", call. = FALSE);
-  id <- trimws(x[[1]]);
-  if(anyNA(id)) stop("The ", what, " has an empty name in its first column.", call. = FALSE);
-  if(anyDuplicated(id)) stop("The ", what, " lists these names more than once: ", .m12_some(id[duplicated(id)]), ".", call. = FALSE);
-  names(x) <- trimws(names(x));
-  if(anyDuplicated(names(x))) stop("The ", what, " has repeated column names: ", .m12_some(names(x)[duplicated(names(x))]), ".", call. = FALSE);
-  x <- x[-1]; rownames(x) <- id;
-  x;
-}
-
 #' Read a list of taxa, one name per line
 #' @param file Text file in the working directory
 #' @return Named vector: input, taxa, samples
@@ -75,7 +60,7 @@ M12ReadTaxaList <- function(file){
 #' Read an abundance table (taxa in rows, samples in columns) and, optionally, its sample metadata
 M12ReadAbundance <- function(file, file.name, meta = "", meta.name = ""){
   if(exists(".m12.set", envir = .GlobalEnv)) rm(".m12.set", envir = .GlobalEnv);
-  x <- .m12_wide(file, file.name, "abundance table");
+  x <- .sr_read_wide(file, file.name, "abundance table");
   m <- suppressWarnings(vapply(x, as.numeric, numeric(nrow(x))));
   m <- matrix(m, nrow(x), dimnames = list(rownames(x), names(x)));
   bad <- which(is.na(m) & !is.na(as.matrix(x)), arr.ind = TRUE);
@@ -86,7 +71,7 @@ M12ReadAbundance <- function(file, file.name, meta = "", meta.name = ""){
   if(nrow(m) < 2) stop("The abundance table has fewer than two taxa.", call. = FALSE);
   md <- NULL;
   if(nzchar(meta)){
-    md <- .m12_wide(meta, meta.name, "sample metadata");
+    md <- .sr_read_wide(meta, meta.name, "sample metadata");
     both <- intersect(colnames(m), rownames(md));
     if(length(both) < 2) stop("The sample names of the abundance table and the metadata do not match.", call. = FALSE);
     dropped <- setdiff(colnames(m), both);
@@ -98,37 +83,14 @@ M12ReadAbundance <- function(file, file.name, meta = "", meta.name = ""){
   c(input = "table", taxa = nrow(m), samples = ncol(m));
 }
 
-# Names at the chosen rank. MetaPhlAn ("|") tables repeat the abundance of each clade at every rank, so only the rows
-# that end at the rank are used; a ";" lineage describes one feature, so features of the same name are added.
-.m12_names_at <- function(taxa, level){
-  pre <- if(level == "Species") "s__" else "g__";
-  pipe <- grepl("|", taxa, fixed = TRUE) | (any(grepl("|", taxa, fixed = TRUE)) & grepl("^[a-z]__", taxa));
-  semi <- !pipe & grepl(";", taxa, fixed = TRUE);
-  out <- taxa;
-  last <- sub("^.*\\|", "", taxa);
-  out[pipe] <- ifelse(startsWith(last[pipe], pre), sub("^[a-z]__", "", last[pipe]), NA);
-  if(any(semi)){
-    out[semi] <- vapply(strsplit(taxa[semi], ";", fixed = TRUE), function(p){
-      p <- trimws(p); h <- p[startsWith(p, pre)];
-      v <- if(length(h)) sub("^[a-z]__", "", h[1]) else "";
-      g <- sub("^g__", "", c(p[startsWith(p, "g__")], "")[1]);
-      if(level == "Species" && nzchar(v) && !grepl("[ _]", v) && nzchar(g)) v <- paste(g, v);
-      if(nzchar(v)) v else NA_character_;
-    }, "");
-  }
-  plain <- !pipe & !semi;
-  if(level == "Genus") out[plain] <- sub("^([^ ]+) .*$", "\\1", sub("^([A-Z][a-z]+)_([a-z].*)$", "\\1 \\2", sub("^[a-z]__", "", taxa[plain])));
-  out;
-}
-
 .m12_default_level <- function(taxa){
-  sp <- .m12_names_at(taxa, "Species");
+  sp <- .sr_names_at(taxa, "Species");
   if(mean(!is.na(sp) & grepl("[ _][a-z]{3,}", sub("^[a-z]__", "", sp))) >= 0.3) "Species" else "Genus";
 }
 
 # Taxa x samples (one column of equal shares for a list), each sample divided by its total.
 .m12_rel_input <- function(set, level){
-  nm <- .m12_names_at(set$taxa, level);
+  nm <- .sr_names_at(set$taxa, level);
   if(set$input == "list"){
     nm <- unique(nm[!is.na(nm)]);
     if(length(nm) < 2) stop("Fewer than two names at ", tolower(level), " level.", call. = FALSE);
@@ -138,7 +100,7 @@ M12ReadAbundance <- function(file, file.name, meta = "", meta.name = ""){
   if(sum(keep) < 2) stop("The table has fewer than two taxa named at ", tolower(level), " level.", call. = FALSE);
   m <- rowsum(set$tab[keep, , drop = FALSE], nm[keep]);
   # shares of the whole sample: a MetaPhlAn table by the total of this rank, any other by all its features
-  tot <- if(any(grepl("|", set$taxa, fixed = TRUE))) colSums(m) else colSums(set$tab);
+  tot <- if(any(grepl("|", set$taxa, fixed = TRUE) & !.sr_pipe_plain(set$taxa))) colSums(m) else colSums(set$tab);
   if(any(tot <= 0)) stop("These samples have no taxon at ", tolower(level), " level: ", .m12_some(names(tot)[tot <= 0]), ".", call. = FALSE);
   m <- m[rowSums(m) > 0, , drop = FALSE];
   sweep(m, 2, tot, "/");

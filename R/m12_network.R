@@ -191,9 +191,9 @@ M12BuildNetwork <- function(layers = .m12_layers, comp.cut = "", compl.cut = "",
     x <- set$exchange;
     s <- split(seq_len(nrow(x)), paste(x$Donor, x$Recipient, sep = "\t"));
     s <- s[lengths(s) >= cross.min];
-    e$crossfeeding <- do.call(rbind, lapply(s, function(k)
-      .m12_edge(x$Donor[k[1]], x$Recipient[k[1]], "crossfeeding", length(k), TRUE,
-                .m12_some(unique(x$Metabolite[k]), 5L), length(k))));
+    k <- vapply(s, `[`, 1L, 1L, USE.NAMES = FALSE);   # one table for all edges: binding a table per edge took seconds
+    e$crossfeeding <- .m12_edge(x$Donor[k], x$Recipient[k], "crossfeeding", unname(lengths(s)), TRUE,
+                                vapply(s, function(i) .m12_some(x$Metabolite[i], 5L), "", USE.NAMES = FALSE), unname(lengths(s)));
   }
   if("coabundance" %in% layers && set$input == "table"){
     e$coabundance <- .m12_coabundance(res$rel, coab.cut);

@@ -3,6 +3,7 @@ context("Microbial systems network (m12_network.R)")
 env <- new.env(parent = globalenv())
 suppressMessages({
   sys.source(testthat::test_path("../../R", "m12_gem.R"), envir = env)
+  sys.source(testthat::test_path("../../R", "sr_taxa_table.R"), envir = env)
   sys.source(testthat::test_path("../../R", "m12_workflow.R"), envir = env)
   sys.source(testthat::test_path("../../R", "m12_network.R"), envir = env)
 })

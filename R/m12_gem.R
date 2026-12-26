@@ -39,7 +39,13 @@
   }
   con <- DBI::dbConnect(duckdb::duckdb(dbdir = path, read_only = TRUE));
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE));
-  DBI::dbGetQuery(con, sql);
+  x <- DBI::dbGetQuery(con, sql);
+  # DuckDB returns rows in no fixed order unless asked: sorted here, so that the same input gives the same files
+  if(nrow(x) > 1 && !grepl("order by", sql, ignore.case = TRUE)){
+    x <- x[do.call(order, c(unname(as.list(x)), method = "radix")), , drop = FALSE];
+    rownames(x) <- NULL;
+  }
+  x;
 }
 
 .m12_sql_in <- function(x){
@@ -269,7 +275,17 @@ M12ComputeInteractions <- function(mbSetObj = NA, level = "Species", top = 50, s
     idx <- sprintf("indexes_%s_giant.duckdb", subsys);
     med <- function(tab) .m12_query(idx, sprintf(
       "SELECT median(mean) AS m FROM %s_%s_gaint WHERE level = '%s'", tab, subsys, code))$m;
-    cache[[key]] <- c(competition = med("competition"), complementarity = med("complementarity"));
+    # The medians read the whole library (seconds), and only change with it: they are kept for the other sessions in
+    # the tempdir() that all sessions of the server share, under the size and date of the library file.
+    info <- file.info(file.path(.m12_dirs()$db, idx));
+    kept <- file.path(tempdir(), sprintf("m12_background_%s_%.0f_%.0f.rds", key, info$size, as.numeric(info$mtime)));
+    val <- if(file.exists(kept)) tryCatch(readRDS(kept), error = function(e) NULL) else NULL;
+    if(!is.numeric(val) || !identical(names(val), c("competition", "complementarity"))){
+      val <- c(competition = med("competition"), complementarity = med("complementarity"));
+      tmp <- paste0(kept, ".", Sys.getpid());         # written aside, so that no session reads half a file
+      tryCatch({ saveRDS(val, tmp); file.rename(tmp, kept); }, error = function(e) NULL, warning = function(w) NULL);
+    }
+    cache[[key]] <- val;
     assign(".m12_bg_cache", cache, envir = .GlobalEnv);
   }
   cache[[key]];

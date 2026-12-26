@@ -2,6 +2,7 @@ context("Context-aware functional analysis (m11_context.R)")
 
 env <- new.env(parent = globalenv())
 lib.dir <- normalizePath(testthat::test_path("../../../../libs"), mustWork = FALSE)   # resolved here: the tests run elsewhere
+suppressMessages(sys.source(testthat::test_path("../../R", "sr_taxa_table.R"), envir = env))
 suppressMessages(sys.source(testthat::test_path("../../R", "m11_context.R"), envir = env))
 env$.get.mb.lib.path <- function(f) file.path(lib.dir, f)
 
@@ -410,4 +411,13 @@ test_that("every figure is drawn to the file it was given", {
   expect_equal(env$M11PlotCoverage("fig_cov", "png", 72), "OK")
   expect_true(all(file.exists(c("fig_mod.png", "fig_cazy.png", "fig_car.png", "fig_cov.png"))))
   expect_error(env$M11PlotModules("fig_x", "bmp", 72, 6), "format")
+})
+
+test_that("unclassified reads are not given the functions of the catalogue's unclassified genomes", {
+  skip_if_not(has.lib())
+  d <- new.dir(); f <- write.table.file(d, c(gut.taxa, "UNCLASSIFIED", "unclassified Lachnospiraceae"))
+  owd <- setwd(d); on.exit(setwd(owd))
+  env$M11ReadAbundance(f$ab, "ab.txt", f$meta, "meta.txt")
+  r <- env$M11MatchCatalogue("hs_10_4_gut", "Species")
+  expect_equal(unname(r["matched"]), as.character(length(gut.taxa)))
 })
