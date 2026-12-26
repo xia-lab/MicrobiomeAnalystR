@@ -607,6 +607,7 @@ my.reduce.dimension <- function(mbSetObj, reductionOpt= "procrustes", method="gl
       func = function(work_dir) {
         setwd(work_dir)
         require(vegan)
+        set.seed(2805614)   # the child is a fresh R process: without this the 999 permutations of protest() are the clock's and its p-value differs at every run of the same data
         input <- ov_qs_read("procrustes_input.qs")
         ndat1 <- lapply(input$mic, function(x) vegan::decostand(t(x), method = "standardize"))
         pca.dat1 <- lapply(ndat1, function(x) vegan::rda(x))
