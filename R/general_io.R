@@ -256,7 +256,7 @@ ReadSampleTable <- function(mbSetObj, fileName) {
   module.type <- mbSetObj$module.type;
   mydata <- .readDataTable(fileName);
   # every column as uploaded, as text: the sample data below keeps grouping and complete numeric columns only, while
-  # Microbial Metabolomics reads gradients (numbers with gaps, dates) from this copy
+  # Microbial Multi-omics reads gradients (numbers with gaps, dates) from this copy
   if(!inherits(mydata, "try-error") && !is.null(dim(mydata)) && ncol(mydata) > 1){
     raw <- as.data.frame(lapply(mydata[-1], as.character), stringsAsFactors = FALSE, check.names = FALSE);
     rownames(raw) <- make.unique(as.character(mydata[[1]]));

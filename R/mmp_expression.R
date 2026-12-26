@@ -1,6 +1,6 @@
 ##################################################
 ## R script for MicrobiomeAnalyst
-## Microbial Metabolomics: metatranscriptomics and metaproteomics
+## Microbial Multi-omics: metatranscriptomics and metaproteomics
 ##
 ## Two uses of a community expression table keyed by KEGG Orthology (KO):
 ##   1. with metabolomics: the table takes the place of the microbiome table in the paired workflow.
