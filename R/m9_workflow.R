@@ -469,6 +469,77 @@ M9PlotSharing <- function(imgName, format = "png", dpi = 72, top = 30L) {
   "OK"
 }
 
+# The strain of each subject at the two within-subject visits, per species: what the upload can tell.
+# strain: the profile of that sample covers at least the minimum overlap of the alignment; low: a profile that
+# covers less; none: no profile; "" : no sample at that visit. Without the coverage columns
+# (noIUPAC_info_pc_sample1/2) a profile counts as strain when one of its comparisons is assessed.
+.m9_wf_strain_states <- function(set, msps) {
+  p <- set$classified; md <- set$bundle$metadata; s <- set$settings; det <- set$bundle$detection
+  p <- p[p$msp_name %in% msps, , drop = FALSE]
+  key <- function(msp, sample) paste(msp, sample, sep = "\t")
+  k <- c(key(p$msp_name, p$sample1), key(p$msp_name, p$sample2))
+  cov <- c("noIUPAC_info_pc_sample1", "noIUPAC_info_pc_sample2")
+  ok <- if (all(cov %in% names(p))) {
+    v <- suppressWarnings(as.numeric(c(p[[cov[1L]]], p[[cov[2L]]]))); !is.na(v) & v >= s$overlap
+  } else rep(p$assessed, 2L)
+  strain <- unique(k[ok])
+  profiled <- unique(c(k, if (!is.null(det)) key(det$msp_name, det$sample_id)[det$profile_status == "profiled"]))
+  subjects <- sort(unique(md$subject_id[md$timepoint %in% c(s$from, s$to)]))
+  sample <- function(visit) {
+    at <- md[md$timepoint == visit, , drop = FALSE]
+    at$sample_id[match(subjects, at$subject_id)]
+  }
+  pairs <- set$sharing$pairs[set$sharing$pairs$group == "related", , drop = FALSE]
+  a <- sample(s$from); b <- sample(s$to)
+  lapply(stats::setNames(msps, msps), function(m) {
+    state <- function(x) ifelse(is.na(x), "", ifelse(key(m, x) %in% strain, "strain",
+                                                     ifelse(key(m, x) %in% profiled, "low", "none")))
+    y <- pairs[pairs$msp_name == m, , drop = FALSE]
+    st <- y$status[match(a, y$sample1)]
+    line <- ifelse(st %in% "same_strain", "same", ifelse(st %in% "different_strain", "different", ""))
+    unname(Map(function(...) c(...), subjects, state(a), state(b), line))
+  })
+}
+
+# Where the species rows of the figure just drawn by M9PlotSharing are, in pixels of the 72 dpi image, so that
+# the page can put a click area over each. Empty when the last plot is not that figure.
+.m9_wf_figure_rows <- function(msps, labels) {
+  plt <- ggplot2::last_plot()
+  if (!length(msps) || !inherits(plt, "ggplot") || !is.data.frame(plt$data) ||
+      !identical(levels(plt$data$species), rev(labels))) return(list())
+  n <- length(msps); H <- max(4, 1.8 + 0.28 * n)
+  tmp <- tempfile("m9_rows_"); .m9_wf_device(tmp, "png", 72, 9, H)
+  on.exit({ grDevices::dev.off(); unlink(paste0(tmp, ".png")) }, add = TRUE)
+  g <- ggplot2::ggplotGrob(plt); h <- grid::convertHeight(g$heights, "in", valueOnly = TRUE)
+  panel <- g$layout$t[g$layout$name == "panel"][1L]
+  top <- sum(h[seq_len(panel - 1L)]); room <- H - sum(h[-panel])
+  # a discrete axis of n values runs from 0.4 to n + 0.6
+  y <- 72 * (top + room * (seq_len(n) - 0.4) / (n + 0.2)); row <- 72 * room / (n + 0.2)
+  unname(Map(function(m, y) list(msp = m, y = round(y, 2), h = round(row, 2)), msps, y))
+}
+
+#' What the plots beside the sharing figure show, as JSON (strain_sharing_view.json): the assessed and same-strain
+#' pairs of all species together, within and between subjects, and per species the strain of each subject at the
+#' two visits. Call it right after M9PlotSharing with the same top; resources/jscripts/ma-sharing.js draws it.
+#' @param top Most species shown in the figure.
+#' @return Named character vector: species (written), rows (species rows found in the figure), file.
+M9WriteSharingView <- function(top = 30L) {
+  set <- .m9_wf_get(); s <- set$settings
+  all <- .m9_wf_need(set, "sharing")$summary
+  x <- .m9_wf_sharing_rows(all); shown <- utils::head(x, top)
+  rows <- .m9_wf_figure_rows(shown$msp_name, .m9_wf_label(set, shown$msp_name))
+  states <- .m9_wf_strain_states(set, x$msp_name)
+  sp <- ifelse(is.na(x$species), x$msp_name, x$species)
+  out <- list(from = s$from, to = s$to, at = s$between,
+    within = c(sum(all$related_matched), sum(all$related_assessed)),
+    between = c(sum(all$unrelated_matched), sum(all$unrelated_assessed)),
+    species = stats::setNames(lapply(seq_len(nrow(x)), function(i)
+      list(name = sp[i], subjects = states[[x$msp_name[i]]])), x$msp_name),
+    rows = rows)
+  writeLines(jsonlite::toJSON(out, auto_unbox = TRUE, digits = NA, na = "null"), "strain_sharing_view.json", useBytes = TRUE)
+  c(species = nrow(x), rows = length(rows), file = "strain_sharing_view.json")
+}
+
 #' Strain persistence between consecutive visits of the visit order
 #' @return Named numeric vector: transitions, assessed (subject-species-transition comparisons assessed),
 #' persisted (of those, same strain).
