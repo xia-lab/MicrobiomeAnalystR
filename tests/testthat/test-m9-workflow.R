@@ -260,3 +260,63 @@ test_that("strain turnover needs the sample detection table and valid visits", {
     expect_error(env$M9ComputeLossGain("V1", "V2"), "sample_detection.txt")
   })
 })
+
+test_that("strain turnover statistics adjust for the total reads and test both directions separately", {
+  # 8 subjects, 20 species: how many each subject has at both visits, only before and only after is known.
+  # Even subjects cannot be compared between visits (overlap 10 %): their strains still count as detected at both
+  .m9_in_tmp({
+    subj <- paste0("P", 1:8); kept <- c(6, 5, 8, 4, 7, 6, 5, 9); lost <- c(5, 2, 7, 3, 6, 1, 4, 5); gained <- c(1, 4, 2, 6, 3, 5, 2, 1)
+    md <- data.frame(sample_id = c(paste0(subj, "_a"), paste0(subj, "_b")), subject_id = rep(subj, 2), timepoint = rep(c("V1", "V2"), each = 8),
+                     total_reads = c(90, 40, 80, 35, 70, 30, 60, 75, 50, 55, 45, 60, 40, 65, 42, 44) * 1e5, stringsAsFactors = FALSE)
+    md$text <- "x"; md$gap <- md$total_reads; md$gap[c(3, 12)] <- NA; md$same <- rep(c("a", "b"), 8)
+    ids <- sprintf("msp_%04d", 1:20)
+    one <- function(i) {
+      k <<- c(rbind(ifelse(i <= kept + lost, paste0(subj, "_a"), NA), ifelse(i <= kept | (i > kept + lost & i <= kept + lost + gained), paste0(subj, "_b"), NA)))
+      p <- t(utils::combn(md$sample_id, 2)); on <- p[, 1] %in% k & p[, 2] %in% k
+      data.frame(msp_name = ids[i], sample1 = p[, 1], sample2 = p[, 2], distance = ifelse(sub("_.", "", p[, 1]) == sub("_.", "", p[, 2]), 0, 0.01),
+                 overlap_noIUPAC_info_pc = ifelse(on & !grepl("P[2468]", p[, 1]), 90, 10), noIUPAC_info_pc_sample1 = ifelse(p[, 1] %in% k, 90, 10),
+                 noIUPAC_info_pc_sample2 = ifelse(p[, 2] %in% k, 90, 10))
+    }
+    k <- NULL; pairs <- list(); det <- list()
+    for (i in 1:20) { pairs[[i]] <- one(i); on <- k[!is.na(k)]; det[[i]] <- data.frame(sample_id = on, msp_name = rep(ids[i], length(on)), profile_status = rep("profiled", length(on))) }
+    det <- do.call(rbind, det)
+    env$.m9_wf_put(list(bundle = list(pairs = do.call(rbind, pairs), metadata = md, matrices = list(), trees = list(), detection = det),
+                        ids = ids, labels = stats::setNames(ids, ids), visits = c("V1", "V2")))
+    env$M9SetStrainSettings(1e-4, 50, c("V1", "V2"), "V1", "V2", "V1")
+    expect_error(env$M9ComputeLossGainStats("LM", "subject_id", "total_reads"), "strain turnover settings first")
+    r <- env$M9ComputeLossGain("V1", "V2")
+    expect_equal(as.integer(r[c("lost", "gained")]), c(sum(lost), sum(gained)))
+    expect_equal(env$M9GetMetadataColumns(), names(md)); expect_equal(env$M9GetLossGainReadsColumn(), "total_reads")
+    expect_error(env$M9ComputeLossGainStats("LM", "subject_id", "text"), "every compared sample needs a number above 0")
+    expect_error(env$M9ComputeLossGainStats("LM", "subject_id", "gap"), "P3_a, P4_b")
+    expect_error(env$M9ComputeLossGainStats("LM", "subject_id", "NA"), "Select the metadata column with the total reads")
+    expect_error(env$M9ComputeLossGainStats("LM", "same", "total_reads"), "cannot be the SubjectID")
+
+    skip_if_not_installed("lmerTest")
+    s <- env$M9ComputeLossGainStats("LM", "subject_id", "total_reads")
+    expect_equal(s[["subjects"]], "8"); expect_equal(s[["failed"]], "")
+    y <- utils::read.csv("strain_turnover_reads_and_strains.csv")
+    expect_equal(y$strains_detected_at_V1, kept + lost); expect_equal(y$strains_detected_at_both, kept); expect_equal(y$strains_detected_at_V2, kept + gained)
+    x <- utils::read.csv("strain_turnover_statistics.csv")
+    # without the reads the linear model is the paired t-test
+    a <- stats::t.test(lost); b <- stats::t.test(gained); no <- x[x$adjustment == "without adjustment", ]
+    expect_equal(no$estimate, c(mean(lost), mean(gained)), tolerance = 1e-4); expect_equal(no$p_value, c(a$p.value, b$p.value), tolerance = 1e-3)
+    d <- data.frame(n = c(kept + lost, kept), v = rep(0:1, each = 8), w = rep(subj, 2), r = log2(md$total_reads))
+    m <- summary(suppressMessages(lmerTest::lmer(n ~ v + r + (1 | w), d)))$coefficients["v", ]
+    yes <- x[x$adjustment == "adjusted for total reads", ]
+    expect_equal(yes$estimate[1], -m[["Estimate"]], tolerance = 1e-4); expect_equal(yes$p_value[1], m[["Pr(>|t|)"]], tolerance = 1e-3)
+    tab <- env$M9GetLossGainStatsTable()
+    expect_equal(tab$strains, rep(c("No longer detected", "Newly detected"), each = 2)); expect_equal(tab$adjusted, rep(c("Yes", "No"), 2))
+    expect_equal(env$M9PlotLossGainAverage("m9_avg_0"), "OK"); expect_true(file.exists("m9_avg_0.png"))
+    env$M9ComputeLossGain("V1", "V2")   # new counts: the old test is gone
+    expect_null(env$.m9_wf_get()$loss_gain$stats)
+  })
+})
+
+test_that("the paired model gives no result with too few subjects or without convergence", {
+  f <- env$.m9_wf_paired_model
+  expect_null(f(1:4, 2:5, rep(1e6, 4), rep(2e6, 4), 1:4))
+  skip_if_not_installed("lmerTest")
+  r <- f(c(9, 5, 8, 4, 7), c(5, 4, 3, 3, 2), rep(1e6, 5), rep(2e6, 5), 1:5)   # reads and visit cannot be told apart
+  expect_equal(r$status, "not_converged"); expect_true(is.na(r$p))
+})

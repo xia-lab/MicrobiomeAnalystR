@@ -815,8 +815,8 @@ M9GetLossGainTable <- function(change = "lost") {
     ggplot2::theme(plot.title = ggplot2::element_text(size = 13, face = "bold"), plot.title.position = "plot",
                    panel.grid.major.y = ggplot2::element_blank(), panel.grid.minor = ggplot2::element_blank(),
                    axis.text.y = ggplot2::element_text(face = if (italic) "italic" else "plain"),
-                   legend.position = "top", legend.justification = "left", legend.key.size = grid::unit(12, "pt"),
-                   legend.margin = ggplot2::margin(0, 0, 0, 0), legend.box.margin = ggplot2::margin(0, 0, -6, 0))
+                   legend.position = "bottom", legend.justification = "left", legend.key.size = grid::unit(12, "pt"),
+                   legend.margin = ggplot2::margin(0, 0, 0, 0), legend.box.margin = ggplot2::margin(-4, 0, 0, 0))
 }
 
 #' Plot: strains no longer detected and newly detected, per subject and across subjects
@@ -855,17 +855,25 @@ M9PlotLossGain <- function(imgName, format = "png", dpi = 72, direction = "lost"
                           stats::setNames(col[[k]], c(paste("Subjects in which a strain of this species is", gone[[k]]),
                                                       "Subjects among them carrying the same strain")), most.s, TRUE)
   }))
-  # heights in inches: a bar gets thinner when there are many
-  h <- function(n, legend) 1.15 + 0.24 * legend + max(1L, n) * (if (n > 30L) 0.21 else if (n > 12L) 0.25 else 0.32)
+  # heights in inches: every bar of the figure is equally thick, so a plot with fewer rows is shorter, not thicker;
+  # all bars get thinner when one plot has many. A discrete axis of n values is n + 0.2 rows high
+  rows <- c(nrow(p), nrow(p), nrow(sp$lost), nrow(sp$gained)); most <- max(rows)
+  thick <- if (most > 30L) 0.21 else if (most > 12L) 0.25 else 0.32
+  h <- function(n, legend) 1.1 + 0.22 * legend + (max(1L, n) + 0.2) * thick
   hp <- h(nrow(p), 1L); hs <- c(h(nrow(sp$lost), 2L), h(nrow(sp$gained), 2L)); W <- 1000 / 72; H <- hp + 0.2 + max(hs)
   .m9_wf_device(imgName, format, dpi, W, H)
   on.exit(grDevices::dev.off(), add = TRUE)
   grid::grid.newpage()
   g <- lapply(plots, ggplot2::ggplotGrob)
-  for (i in c(1L, 3L)) {   # the same room for the row labels on both sides, so that equal bars are equally long
-    if (length(g[[i]]$widths) == length(g[[i + 1L]]$widths)) {
-      g[[i]]$widths <- g[[i + 1L]]$widths <- grid::unit.pmax(g[[i]]$widths, g[[i + 1L]]$widths)
-    }
+  # the same room for the row labels in all four plots: the bars start at the same place in the plots above each other,
+  # and equal bars are equally long on both sides
+  if (length(unique(lengths(lapply(g, `[[`, "widths")))) == 1L) {
+    wide <- do.call(grid::unit.pmax, lapply(g, `[[`, "widths"))
+    for (i in 1:4) g[[i]]$widths <- wide
+  }
+  for (i in which(rows > 0L)) {   # the room left over goes below the legend, so that plots side by side start at the same line
+    g[[i]]$heights[g[[i]]$layout$t[g[[i]]$layout$name == "panel"]] <- grid::unit((rows[i] + 0.2) * thick, "in")
+    g[[i]]$heights[length(g[[i]]$heights)] <- grid::unit(1, "null")
   }
   heights <- c(hp, hp, hs); tops <- c(H, H, H - hp - 0.2, H - hp - 0.2); left <- c(0, W / 2, 0, W / 2)
   for (i in 1:4) {
@@ -875,6 +883,185 @@ M9PlotLossGain <- function(imgName, format = "png", dpi = 72, direction = "lost"
     grid::popViewport()
   }
   "OK"
+}
+
+# Statistics of strain turnover. Strains no longer detected and strains newly detected are different strains: they are never
+# merged in one test or plot. Detected is the definition of M9ComputeLossGain: Meteor2 wrote a strain profile.
+# The two methods, named as in the MaAsLin2 menu (MultipleRegression.xhtml) and fitted with the same functions as there.
+.m9_wf_turnover_words <- c(lost = "no longer detected", gained = "newly detected")
+.m9_wf_loss_gain_methods <- c(LM = "Linear Model(LM)", NEGBIN = "Negative Binomial Model(NEGBIN)")
+
+# Paired before/after test with the sequencing depth inside: strains ~ visit + log2(total reads of the sample) + (1 | subject).
+# The subject is the blocking factor (random effect). The visit effect, at the same total reads, is tested against no change.
+# LM: lmerTest::lmer, Satterthwaite degrees of freedom; the effect is a number of strains (fewer strains is given as a positive number).
+# NEGBIN: glmmTMB::glmmTMB, nbinom2, Wald test; the effect is the average after as % of the average before.
+# adjust = FALSE: the same model without the reads (for LM this is the paired t-test, unless the subjects do not differ at all).
+# NULL with fewer than `least` subjects. status: "ok", or "not_converged" with no estimate at all.
+# adjusted: the average after, at the reads of the before visit.
+.m9_wf_paired_model <- function(before, after, reads.before, reads.after, subject, method = "LM", sign = 1, adjust = TRUE, least = 5L) {
+  n <- length(before)
+  if (n < least) return(NULL)
+  d <- data.frame(strains = c(before, after), visit = rep(0:1, each = n), subject = factor(rep(subject, 2L)),
+                  reads = log2(c(reads.before, reads.after)))
+  d$reads <- d$reads - mean(d$reads)
+  ratio <- log2(reads.after / reads.before); vary <- diff(range(ratio)) > 1e-9
+  f <- if (adjust && vary) strains ~ visit + reads + (1 | subject) else strains ~ visit + (1 | subject)
+  bad <- FALSE; quiet <- function(w) { bad <<- TRUE; invokeRestart("muffleWarning") }
+  none <- list(status = "not_converged", effect = NA_real_, low = NA_real_, high = NA_real_, p = NA_real_, before = mean(before), adjusted = NA_real_)
+  if (adjust && !vary && abs(ratio[1L]) > 1e-9) return(none)   # the reads change by the same factor in every subject
+  if (method == "LM") {
+    m <- tryCatch(withCallingHandlers(suppressMessages(lmerTest::lmer(f, d)), warning = quiet), error = function(e) NULL)
+    if (is.null(m) || bad) return(none)
+    k <- stats::coef(summary(m))["visit", ]; ci <- sort(sign * (k[["Estimate"]] + c(-1, 1) * stats::qt(0.975, k[["df"]]) * k[["Std. Error"]]))
+    r <- list(status = "ok", effect = sign * k[["Estimate"]], low = ci[1L], high = ci[2L], p = k[["Pr(>|t|)"]], before = mean(before),
+              adjusted = mean(before) + k[["Estimate"]])
+  } else {
+    m <- tryCatch(withCallingHandlers(glmmTMB::glmmTMB(f, d, family = glmmTMB::nbinom2(link = "log")), warning = quiet), error = function(e) NULL)
+    if (is.null(m) || bad || m$fit$convergence != 0 || !isTRUE(m$sdr$pdHess)) return(none)
+    k <- summary(m)$coefficients$cond["visit", ]; ci <- 100 * exp(k[["Estimate"]] + c(-1, 1) * stats::qnorm(0.975) * k[["Std. Error"]])
+    r <- list(status = "ok", effect = 100 * exp(k[["Estimate"]]), low = ci[1L], high = ci[2L], p = k[["Pr(>|z|)"]], before = mean(before),
+              adjusted = mean(before) * exp(k[["Estimate"]]))
+  }
+  if (all(is.finite(unlist(r[-1L])))) r else none
+}
+
+# Can this metadata column be the subject of the comparison? "OK", or the message for the page.
+.m9_wf_check_subject <- function(md, column, before, after) {
+  if (length(column) != 1L || is.na(column) || !column %in% names(md)) return("Select the metadata column with the SubjectID.")
+  a <- md[md$timepoint == before, ]; b <- md[md$timepoint == after, ]; u <- as.character(a[[column]]); w <- as.character(b[[column]])
+  if (anyNA(c(u, w)) || anyDuplicated(u) || anyDuplicated(w) || !length(intersect(u, w)))
+    return(sprintf("%s cannot be the SubjectID: each subject needs one sample at %s and one sample at %s.", column, before, after))
+  # The strains were counted between the samples of one subject_id: another column has to pair the same samples.
+  if (!identical(match(u, w), match(a$subject_id, b$subject_id)))
+    return(sprintf("%s cannot be the SubjectID: it does not pair the same samples as subject_id.", column))
+  "OK"
+}
+
+# Can this metadata column be the total reads of these samples? "OK", or the message for the page, which names the samples.
+.m9_wf_check_reads <- function(md, column, samples) {
+  if (length(column) != 1L || is.na(column) || !column %in% names(md)) return("Select the metadata column with the total reads.")
+  v <- suppressWarnings(as.numeric(as.character(md[[column]][match(samples, md$sample_id)])))
+  bad <- !is.finite(v) | v <= 0
+  if (any(bad)) return(sprintf("%s cannot be the total reads: every compared sample needs a number above 0. Check %s.", column, .m9_wf_some(samples[bad])))
+  "OK"
+}
+
+#' Columns of the sample metadata, for the SubjectID and total reads menus
+M9GetMetadataColumns <- function() names(.m9_wf_get()$bundle$metadata)
+
+#' The metadata column to start with for the total reads
+#' @return total_reads or total_read_count (Meteor2) when the metadata has it, otherwise "".
+M9GetLossGainReadsColumn <- function() {
+  x <- M9GetMetadataColumns(); y <- x[tolower(x) %in% c("total_reads", "total_read_count")]
+  if (length(y)) y[1L] else ""
+}
+
+#' Test of the strains no longer detected and newly detected between two visits
+#' @description Two paired before/after tests, with the total reads as a required covariate; the same model without the reads
+#' is given next to each. No longer detected: the strains detected before, against those of them still detected after. Newly
+#' detected: the strains already detected before, against all strains detected after. A strain is detected at both visits when
+#' it is retained, replaced or not assessable. Runs after M9ComputeLossGain, on its subjects and visits.
+#' @param method "LM" (linear mixed model) or "NEGBIN" (negative binomial mixed model).
+#' @param subject Metadata column that identifies the subject (blocking factor).
+#' @param reads.column Metadata column with the total reads of each sample.
+#' @return Named character vector: subjects, before, after, method, method_name, failed (which strains have no adjusted
+#' result because the model did not converge, or "").
+M9ComputeLossGainStats <- function(method = "LM", subject = "subject_id", reads.column) {
+  if (length(method) != 1L || !method %in% names(.m9_wf_loss_gain_methods)) stop("Choose a statistical method from the list.", call. = FALSE)
+  package <- c(LM = "lmerTest", NEGBIN = "glmmTMB")[[method]]
+  if (!requireNamespace(package, quietly = TRUE)) stop("This statistical method needs the R package ", package, ".", call. = FALSE)
+  set <- .m9_wf_get(); x <- .m9_wf_loss_gain(set); per <- x$subjects; md <- set$bundle$metadata
+  if ((ok <- .m9_wf_check_subject(md, subject, x$before, x$after)) != "OK") stop(ok, call. = FALSE)
+  id <- function(v) { at <- md[md$timepoint == v, ]; at$sample_id[match(per$subject, at$subject_id)] }
+  a <- id(x$before); b <- id(x$after)
+  if ((ok <- .m9_wf_check_reads(md, reads.column, c(a, b))) != "OK") stop(ok, call. = FALSE)
+  reads <- stats::setNames(as.numeric(as.character(md[[reads.column]][match(c(a, b), md$sample_id)])), c(a, b))
+  both <- per$strain_retained + per$strain_replaced + per$not_assessable
+  d <- data.frame(subject = per$subject, reads_before = unname(reads[a]), reads_after = unname(reads[b]), before = both + per$species_lost,
+                  both = both, after = both + per$species_gained, lost = per$species_lost, gained = per$species_gained)
+  who <- as.character(md[[subject]][match(a, md$sample_id)])
+  st <- lapply(c(adjusted = TRUE, unadjusted = FALSE), function(adjust)
+    list(lost = .m9_wf_paired_model(d$before, d$both, d$reads_before, d$reads_after, who, method, -1, adjust),
+         gained = .m9_wf_paired_model(d$both, d$after, d$reads_before, d$reads_after, who, method, 1, adjust)))
+  set$loss_gain$stats <- list(subjects = d, tests = st, method = method, subject = subject, reads = reads.column); .m9_wf_put(set)
+  y <- d
+  names(y) <- c("subject", paste0("total_reads_", c(x$before, x$after)), paste0("strains_detected_at_", x$before), "strains_detected_at_both",
+                paste0("strains_detected_at_", x$after), "strains_no_longer_detected", "strains_newly_detected")
+  .m9_wf_write(y, "strain_turnover_reads_and_strains.csv")
+  .m9_wf_write(do.call(rbind, lapply(c("lost", "gained"), function(k) do.call(rbind, lapply(names(st), function(how) {
+    t <- st[[how]][[k]]; v <- function(i) if (is.null(t)) NA_real_ else signif(t[[i]], 6L)
+    data.frame(strains = .m9_wf_turnover_words[[k]], adjustment = if (how == "adjusted") "adjusted for total reads" else "without adjustment",
+               method = .m9_wf_loss_gain_methods[[method]], subject_column = subject, subjects = nrow(d), average_before = v("before"), average_after = v("adjusted"),
+               effect = if (method == "LM") "average change (strains)" else "average after as % of average before",
+               estimate = v("effect"), ci95_low = v("low"), ci95_high = v("high"), p_value = if (is.null(t)) NA_real_ else signif(t$p, 4L),
+               result = if (is.null(t)) "too few subjects, no test" else if (t$status == "ok") "ok" else "the model did not converge, no result",
+               model = paste0("strains ~ visit + ", if (how == "adjusted") "log2(total reads) + ", "(1 | ", subject, ")"), reads_column = reads.column)
+  })))), "strain_turnover_statistics.csv")
+  failed <- names(Filter(function(t) !is.null(t) && t$status != "ok", st$adjusted))
+  c(subjects = as.character(nrow(d)), before = x$before, after = x$after, method = method, method_name = .m9_wf_loss_gain_methods[[method]],
+    failed = paste(.m9_wf_turnover_words[failed], collapse = " and "))
+}
+
+.m9_wf_num <- function(v, k = 1L) formatC(v, digits = k, format = "f")   # a plain minus: any other is lost on the way to the page
+.m9_wf_stats_theme <- function() ggplot2::theme_bw(base_size = 12) +
+  ggplot2::theme(plot.title = ggplot2::element_text(size = 13, face = "bold"), plot.title.position = "plot",
+                 panel.grid.minor = ggplot2::element_blank(), legend.position = "bottom", legend.justification = "left", legend.key.size = grid::unit(13, "pt"),
+                 legend.margin = ggplot2::margin(0, 0, 0, 0), legend.box.margin = ggplot2::margin(-4, 0, 0, 0))
+
+# Two plots side by side, equally large.
+.m9_wf_pair <- function(plots, imgName, format, dpi, W, H) {
+  .m9_wf_device(imgName, format, dpi, W, H); on.exit(grDevices::dev.off(), add = TRUE)
+  grid::grid.newpage(); g <- lapply(plots, ggplot2::ggplotGrob); g[[1L]]$widths <- g[[2L]]$widths <- grid::unit.pmax(g[[1L]]$widths, g[[2L]]$widths)
+  for (i in 1:2) {
+    grid::pushViewport(grid::viewport(x = c(0, W / 2)[i], y = H, width = W / 2 - 0.15, height = H, just = c("left", "top"), default.units = "inches"))
+    grid::grid.draw(g[[i]]); grid::popViewport()
+  }
+  "OK"
+}
+
+#' Plot: strains per subject before and after, and the average of the test
+#' @description Light lines: the observed values, one line per subject. Dark line: the average, adjusted for total reads.
+#' Left: the strains detected before, and those still detected after. Right: the strains already detected before, and all
+#' strains after.
+M9PlotLossGainAverage <- function(imgName, format = "png", dpi = 72) {
+  x <- .m9_wf_loss_gain(.m9_wf_get()); d <- x$stats$subjects; n <- nrow(d); most <- max(1, d$before, d$after)
+  col <- list(lost = c("#FFC0CB", "#CD1076"), gained = c("#56B4E9", "#3A5FCD"))
+  plots <- lapply(c("lost", "gained"), function(k) {
+    v <- if (k == "lost") c("before", "both") else c("both", "after")
+    at <- if (k == "lost") c("Detected before", "Still detected after") else c("Already detected before", "Detected after")
+    e <- data.frame(subject = rep(d$subject, 2L), x = rep(1:2, each = n), y = c(d[[v[1L]]], d[[v[2L]]]))
+    t <- x$stats$tests$adjusted[[k]]
+    fails <- !is.null(t) && t$status != "ok"      # no average line: there is no result to show
+    m <- data.frame(x = 1:2, y = if (is.null(t)) c(mean(d[[v[1L]]]), mean(d[[v[2L]]])) else c(t$before, t$adjusted))
+    who <- c("Observed value, one line per subject", if (fails) "No adjusted average: the model did not converge" else
+      paste0("Average of the ", n, " subjects, ", if (is.null(t)) "not adjusted for total reads" else "adjusted for total reads"))
+    if (fails) m$y <- NA_real_
+    ggplot2::ggplot(e, ggplot2::aes(x, y)) +
+      ggplot2::geom_line(ggplot2::aes(group = subject, colour = who[1L]), linewidth = 0.8) +
+      ggplot2::geom_point(shape = 21, fill = col[[k]][1L], colour = "grey20", stroke = 0.4, size = 5, alpha = 0.6) +
+      ggplot2::geom_line(data = m, ggplot2::aes(colour = who[2L]), linewidth = 1.8, na.rm = TRUE) +
+      ggplot2::geom_point(data = m, colour = col[[k]][2L], size = 6.5, alpha = 0.6, na.rm = TRUE) +
+      ggplot2::geom_text(data = m, ggplot2::aes(label = .m9_wf_num(y), hjust = c(1.6, -0.6)), size = 4, fontface = "bold", colour = col[[k]][2L], na.rm = TRUE) +
+      ggplot2::scale_colour_manual(values = stats::setNames(if (fails) c(col[[k]][1L], NA) else col[[k]], who), breaks = who, na.value = NA) + ggplot2::guides(colour = ggplot2::guide_legend(ncol = 1L)) +
+      ggplot2::scale_x_continuous(limits = c(0.5, 2.5), breaks = 1:2, labels = paste0(at, "\n(", c(x$before, x$after), ")")) +
+      ggplot2::scale_y_continuous(limits = c(0, most * 1.05), expand = ggplot2::expansion(c(0.03, 0))) +
+      ggplot2::labs(title = paste0(if (k == "lost") "1" else "2", ". Strains ", .m9_wf_turnover_words[[k]]), x = NULL, y = "Number of strains", colour = NULL) +
+      .m9_wf_stats_theme() + ggplot2::theme(panel.grid.major.x = ggplot2::element_blank(), axis.text.x = ggplot2::element_text(size = 12, colour = "grey20"))
+  })
+  .m9_wf_pair(plots, imgName, format, dpi, 720 / 72, 5.4)
+}
+
+#' Table of the test results, for the page
+#' @return Data frame of character columns: strains, adjusted, subjects, before, after, change, ci, p_value.
+M9GetLossGainStatsTable <- function() {
+  x <- .m9_wf_loss_gain(.m9_wf_get())$stats; how <- c(Yes = "adjusted", No = "unadjusted"); lm <- x$method == "LM"
+  do.call(rbind, lapply(c("lost", "gained"), function(k) do.call(rbind, lapply(names(how), function(a) {
+    t <- x$tests[[how[[a]]]][[k]]; ok <- !is.null(t) && t$status == "ok"
+    f <- function(i) if (!ok) "" else if (lm) .m9_wf_num(t[[i]]) else paste0(.m9_wf_num(t[[i]], 0L), "%")
+    data.frame(strains = c(lost = "No longer detected", gained = "Newly detected")[[k]], adjusted = a, subjects = as.character(nrow(x$subjects)), before = if (is.null(t)) "" else .m9_wf_num(t$before),
+               after = if (ok) .m9_wf_num(t$adjusted) else "", change = f("effect"), ci = if (ok) paste(f("low"), "to", f("high")) else "",
+               p_value = if (is.null(t)) "too few subjects" else if (ok) .m9_wf_p(t$p) else "did not converge", stringsAsFactors = FALSE)
+  }))))
 }
 
 #' Strain persistence between consecutive visits of the visit order
