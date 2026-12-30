@@ -216,7 +216,7 @@ test_that("complete linkage keeps a strain group within the cutoff", {
   expect_true(g2[["b"]] == g2[["c"]])
 })
 
-test_that("species turnover keeps detection and comparability apart", {
+test_that("strain turnover keeps detection and comparability apart", {
   .m9_in_tmp({
     .m9_test_bundle("module9", turnover = TRUE)
     env$M9ReadUpload("module9", "metadata.txt", "taxonomy.txt")
@@ -231,7 +231,7 @@ test_that("species turnover keeps detection and comparability apart", {
     # neither of them can be compared with the other, because no comparison row exists
     expect_equal(unique(g$same[g$msp_name == "msp_0004"]), "no comparison")
     expect_equal(unique(g$subjects[g$msp_name == "msp_0004"]), "2")
-    # and a species acquired by all four is reported as four subjects, not as the comparable ones only
+    # and a species with a newly detected strain in all four is reported as four subjects, not as the comparable ones only
     expect_equal(unique(g$subjects[g$msp_name == "msp_0003"]), "4")
     # S4's comparisons are below the minimum overlap: not assessable for both species, never counted as lost
     expect_equal(unname(r["unassessable"]), "2")
@@ -240,14 +240,14 @@ test_that("species turnover keeps detection and comparability apart", {
     expect_true(all(g$before == "not detected"))
     expect_equal(nrow(env$M9GetLossGainTable("lost")), 0L)
     expect_equal(env$M9PlotLossGain("m9_lg_0"), "OK"); expect_true(file.exists("m9_lg_0.png"))
-    for (f in c("strain_species_no_longer_detected.csv", "strain_species_newly_detected.csv",
+    for (f in c("strains_no_longer_detected.csv", "strains_newly_detected.csv",
                 "strain_subject_outcomes.csv")) expect_true(file.exists(f))
     x <- utils::read.csv("strain_subject_outcomes.csv", check.names = FALSE)
     expect_equal(sum(x$strain_retained), 5)
   })
 })
 
-test_that("species turnover needs the sample detection table and valid visits", {
+test_that("strain turnover needs the sample detection table and valid visits", {
   .m9_in_tmp({
     .m9_test_bundle("module9", turnover = TRUE)
     env$M9ReadUpload("module9", "metadata.txt", "taxonomy.txt")

@@ -553,7 +553,7 @@ M9WriteSharingView <- function(top = 30L) {
 #   enough of the species' signature genes are covered (Ghozlane et al. 2025, Microbiome 13:227).
 # Comparable: two profiles share at least the minimum strict overlap of the strain settings. Pairs below it are
 #   reported on their own and left out of the rates, as in Podlesny et al. 2022 (Microbiome 10:53) and
-#   Lou et al. 2021 (Cell Rep Med 2:100393). A pair that cannot be compared is never read as a species that has gone.
+#   Lou et al. 2021 (Cell Rep Med 2:100393). A pair that cannot be compared is never read as a strain that has gone.
 .m9_wf_detected_keys <- function(set) {
   det <- set$bundle$detection
   if (is.null(det)) {
@@ -610,10 +610,10 @@ M9WriteSharingView <- function(top = 30L) {
   stats::cutree(stats::hclust(stats::as.dist(m), method = "complete"), h = cutoff)
 }
 
-# The subjects in which one species is no longer detected (or newly detected), and which of them carry the same
+# The subjects in which a strain of one species is no longer (or newly) detected, and which of them carry the same
 # strain. x: subject, sample; status: the comparison of two samples, NA when there is no comparison row at all;
 # group: the strain group of each sample.
-# subjects: how many subjects the species changed in (the same number on every row); same: the other subjects with
+# subjects: how many subjects the strain changed in (the same number on every row); same: the other subjects with
 # the same strain; reason: why this subject's strain could not be compared with any other ("alone", "low_overlap",
 # "no_comparison", or "" when it could); counted: subjects whose strain could be compared with another subject's;
 # most: the largest number of those carrying one and the same strain, or 0.
@@ -648,15 +648,16 @@ M9WriteSharingView <- function(top = 30L) {
 }
 
 #' What happens to each species of a subject between two visits
-#' @description Every subject and species detected at either visit falls in one of four groups. The species is
+#' @description Every subject and species with a strain profile at either visit falls in one of five groups. The species is
 #' detected at both visits and the two profiles can be compared: the strain is **retained** when their distance is
 #' within the same-strain cutoff and **replaced** when it is not (Valles-Colomer et al. 2023; Ansorge et al. 2026).
 #' The species is detected at both visits but the profiles share less than the minimum strict overlap:
 #' **not assessable**, left out of the rates and reported on its own (Podlesny et al. 2022; Lou et al. 2021).
-#' The species is detected at one visit only: **no longer detected** or **newly detected** at the later visit
-#' (Schmidt et al. 2022, "species loss"). Detected means that Meteor2 wrote a strain profile for it in that sample,
+#' A strain profile at one visit only: the strain is **no longer detected** or **newly detected** at the later visit
+#' (similar to "strain vanishing" in Ansorge et al. 2026). The species may still be present.
+#' Detected means that Meteor2 wrote a strain profile for it in that sample,
 #' so a species profiled in a single sample counts too, although it has no comparison table.
-#' Nothing here is adjusted for differences in sequencing depth, and nothing is tested: a species that is no longer
+#' Nothing here is adjusted for differences in sequencing depth, and nothing is tested: a strain that is no longer
 #' detected may also have fallen below the depth needed to profile it.
 #' @param before,after The two visits (before the earlier one in the visit order).
 #' @return Named character vector: subjects (compared), left_out (subjects without a sample or a strain profile at a
@@ -682,7 +683,7 @@ M9ComputeLossGain <- function(before, after) {
   })
   subjects <- sort(unique(c(names(at.visit[[1L]]), names(at.visit[[2L]]))))
   a <- unname(at.visit[[1L]][subjects]); b <- unname(at.visit[[2L]][subjects])
-  # a sample with no strain profile at all cannot tell a species that has gone from one that was never profiled
+  # a sample with no strain profile at all cannot tell a strain that has gone from one that was never profiled
   profiled <- unique(sub("^[^\t]*\t", "", detected))
   gap <- function(x, visit) ifelse(is.na(x), paste("no sample at", visit),
                                    ifelse(x %in% profiled, "", paste("no strain profile at", visit)))
@@ -720,7 +721,7 @@ M9ComputeLossGain <- function(before, after) {
   ev$n <- rep(NA_integer_, nrow(ev)); ev$same <- rep("", nrow(ev)); ev$reason <- rep("", nrow(ev))
 
   # Strain names: Meteor2 names no strains. The samples of a species that form one complete-linkage group share one
-  # name, numbered in subject order over the species no longer detected and newly detected.
+  # name, numbered in subject order over the strains no longer detected and newly detected.
   sums <- list()
   for (m in unique(ev$msp_name)) {
     i <- which(ev$msp_name == m); i <- i[order(match(ev$subject[i], subjects))]
@@ -759,12 +760,12 @@ M9ComputeLossGain <- function(before, after) {
                     coverage = if (k == "lost") x$before else x$after, as.character(x$n),
                     .m9_wf_same_text(x$same, x$reason, s$overlap), stringsAsFactors = FALSE)
     names(y)[5:7] <- c(paste0("coverage_", seen, "_pct"),
-                       paste0("subjects_in_which_this_species_is_", if (k == "lost") "no_longer" else "newly", "_detected"),
+                       paste0("subjects_in_which_a_strain_of_this_species_is_", if (k == "lost") "no_longer" else "newly", "_detected"),
                        "with_the_same_strain")
-    .m9_wf_write(y, paste0("strain_species_", if (k == "lost") "no_longer" else "newly", "_detected.csv"))
+    .m9_wf_write(y, paste0("strains_", if (k == "lost") "no_longer" else "newly", "_detected.csv"))
   }
-  .m9_wf_write(stats::setNames(per, c("subject", paste0("species_no_longer_detected_at_", after),
-                                      paste0("species_newly_detected_at_", after),
+  .m9_wf_write(stats::setNames(per, c("subject", paste0("strains_no_longer_detected_at_", after),
+                                      paste0("strains_newly_detected_at_", after),
                                       "strain_retained", "strain_replaced", "not_assessable")),
                "strain_subject_outcomes.csv")
   able <- sum(per$strain_retained) + sum(per$strain_replaced)
@@ -776,10 +777,10 @@ M9ComputeLossGain <- function(before, after) {
     before = before, after = after)
 }
 
-#' Table of the species no longer detected or newly detected, for the page
+#' Table of the strains no longer detected or newly detected, for the page
 #' @param change "lost" (no longer detected at the later visit) or "gained" (newly detected there).
 #' @return Data frame of character columns: species, msp_name, subject, strain, before, after (coverage of the
-#' profile, in %, or "not detected"), subjects (how many subjects the species changed in), same (the subjects
+#' profile, in %, or "not detected"), subjects (how many subjects the strain changed in), same (the subjects
 #' carrying the same strain, or why this one could not be compared).
 M9GetLossGainTable <- function(change = "lost") {
   set <- .m9_wf_get(); x <- .m9_wf_loss_gain(set)$events
@@ -818,9 +819,9 @@ M9GetLossGainTable <- function(change = "lost") {
                    legend.margin = ggplot2::margin(0, 0, 0, 0), legend.box.margin = ggplot2::margin(0, 0, -6, 0))
 }
 
-#' Plot: species no longer detected and newly detected, per subject and across subjects
+#' Plot: strains no longer detected and newly detected, per subject and across subjects
 #' @description Four plots, no longer detected on the left and newly detected on the right. Top: the same subjects
-#' in the same order. Bottom: the species that changed in two or more subjects, at most 20 on each side, with the
+#' in the same order. Bottom: the species whose strain changed in two or more subjects, at most 20 on each side, with the
 #' subjects among them that carry the same strain.
 #' @param direction "lost" or "gained": what ranks the subjects.
 #' @param top Most subjects shown.
@@ -841,17 +842,17 @@ M9PlotLossGain <- function(imgName, format = "png", dpi = 72, direction = "lost"
   most.p <- max(1L, p$species_lost, p$species_gained); most.s <- max(1L, sp$lost$n, sp$gained$n)
   plots <- c(lapply(c("lost", "gained"), function(k) {
     d <- data.frame(label = short(p$subject, 16L), n = p[[paste0("species_", k)]], stringsAsFactors = FALSE)
-    .m9_wf_loss_gain_bars(d, paste0(if (k == "lost") "1" else "2", ". Species ", gone[[k]], ", per subject"),
-                          "Number of species", stats::setNames(col[[k]][1L], paste("Species", gone[[k]])), most.p)
+    .m9_wf_loss_gain_bars(d, paste0(if (k == "lost") "1" else "2", ". Strains ", gone[[k]], ", per subject"),
+                          "Number of strains", stats::setNames(col[[k]][1L], paste("Strains", gone[[k]])), most.p)
   }), lapply(c("lost", "gained"), function(k) {
-    title <- paste0(if (k == "lost") "3" else "4", ". Species ", gone[[k]], " in several subjects")
+    title <- paste0(if (k == "lost") "3" else "4", ". Species with a strain ", gone[[k]], " in several subjects")
     if (!nrow(sp[[k]])) {
       return(ggplot2::ggplot() + ggplot2::annotate("text", x = 0, y = 0, label = "No species in 2 or more subjects.") +
                ggplot2::labs(title = title) + ggplot2::theme_void(base_size = 12) +
                ggplot2::theme(plot.title = ggplot2::element_text(size = 13, face = "bold")))
     }
     .m9_wf_loss_gain_bars(sp[[k]], title, "Number of subjects",
-                          stats::setNames(col[[k]], c(paste("Subjects in which this species is", gone[[k]]),
+                          stats::setNames(col[[k]], c(paste("Subjects in which a strain of this species is", gone[[k]]),
                                                       "Subjects among them carrying the same strain")), most.s, TRUE)
   }))
   # heights in inches: a bar gets thinner when there are many
