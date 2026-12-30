@@ -8,7 +8,7 @@ suppressMessages({
 
 # A small strain bundle in the upload format: 4 subjects sampled at V1, V2 and V3 (12 samples), plus one
 # donor sample; two species with comparison tables, one with a raw-distance table and a tree.
-.m9_test_bundle <- function(dir, roles = FALSE, drop.meta = NULL, extra.sample = FALSE) {
+.m9_test_bundle <- function(dir, roles = FALSE, drop.meta = NULL, extra.sample = FALSE, turnover = FALSE) {
   dir.create(dir, recursive = TRUE, showWarnings = FALSE)
   subj <- paste0("S", 1:4); visits <- c("V1", "V2", "V3")
   md <- data.frame(sample_id = as.vector(outer(subj, visits, paste, sep = "_")),
@@ -46,6 +46,21 @@ suppressMessages({
   writeLines(paste0("(", paste0(ids, ":0.01", collapse = ","), ");"), file.path(dir, "msp_0001.tree"))
   det <- data.frame(sample_id = rep(ids, 2), msp_name = rep(c("msp_0001", "msp_0002"), each = length(ids)),
                     profile_status = "profiled")
+  if (turnover) {
+    # msp_0003 is profiled only from V2 on, so every subject acquires it between V1 and V2
+    late <- ids[!grepl("_V1$", ids)]
+    lp <- t(utils::combn(late, 2))
+    x <- data.frame(sample1 = lp[, 1], sample2 = lp[, 2], total_length = 1e5,
+                    overlap_noN_info_count = 95000, overlap_noIUPAC_info_count = 90000,
+                    overlap_noN_info_pc = 95, overlap_noIUPAC_info_pc = 90,
+                    distance = ifelse(same(lp[, 1], lp[, 2]), 0.00002, 0.02), distance_category = "x")
+    utils::write.table(x, file.path(dir, "msp_0003_comparison.tsv"), sep = "\t", quote = FALSE, row.names = FALSE)
+    files <- c(files, "msp_0003_comparison.tsv"); kinds <- c(kinds, "comparison"); msps <- c(msps, "msp_0003")
+    det <- rbind(det, data.frame(sample_id = late, msp_name = "msp_0003", profile_status = "profiled"))
+    # msp_0004 is profiled in two V2 samples only: Meteor2 writes no comparison table for it, and the detection
+    # table is the only place it appears
+    det <- rbind(det, data.frame(sample_id = c("S1_V2", "S2_V2"), msp_name = "msp_0004", profile_status = "profiled"))
+  }
   utils::write.table(det, file.path(dir, "sample_detection.txt"), sep = "\t", quote = FALSE, row.names = FALSE)
   files <- c(files, "msp_0001_raw_distances.tsv", "msp_0001.tree", "sample_detection.txt")
   kinds <- c(kinds, "distance", "tree", "detection"); msps <- c(msps, "msp_0001", "msp_0001", "sample_detection")
@@ -168,5 +183,65 @@ test_that("donor and recipient pairs come from pair_id and role", {
     t <- env$M9GetTransmissionTable()
     expect_equal(t$recipient[t$status == "Same strain"], c("S1_V2", "S1_V2"))
     expect_equal(env$M9PlotTransmission("m9_trans_0"), "OK")
+  })
+})
+
+test_that("complete linkage keeps a strain group within the cutoff", {
+  # a and b are the same strain, b and c are too, but a and c are not: single linkage would join all three
+  pairs <- data.frame(sample1 = c("a", "b", "a"), sample2 = c("b", "c", "c"),
+                      distance = c(0, 0, 0.02), status = c("same_strain", "same_strain", "different_strain"),
+                      stringsAsFactors = FALSE)
+  g <- env$.m9_wf_strain_groups(c("a", "b", "c"), pairs, 1e-4)
+  expect_false(g[["a"]] == g[["c"]])
+  expect_equal(length(unique(g)), 2L)
+  # a comparison that was not assessed never joins two samples, whatever distance the row carries
+  pairs$status[1] <- "not_assessed"
+  g2 <- env$.m9_wf_strain_groups(c("a", "b", "c"), pairs, 1e-4)
+  expect_false(g2[["a"]] == g2[["b"]])
+  expect_true(g2[["b"]] == g2[["c"]])
+})
+
+test_that("species turnover keeps detection and comparability apart", {
+  .m9_in_tmp({
+    .m9_test_bundle("module9", turnover = TRUE)
+    env$M9ReadUpload("module9", "metadata.txt", "taxonomy.txt")
+    env$M9SetStrainSettings(1e-4, 50, c("V1", "V2", "V3", "donor"), "V1", "V2", "V1")
+    r <- env$M9ComputeLossGain("V1", "V2")
+    expect_equal(unname(r[c("subjects", "before", "after")]), c("4", "V1", "V2"))
+    # msp_0003 is profiled only from V2 on: all four subjects acquire it. msp_0004 has no comparison table at all,
+    # and must still be counted for the two subjects that acquire it
+    expect_equal(unname(r[c("gained", "lost")]), c("6", "0"))
+    g <- env$M9GetLossGainTable("gained")
+    expect_equal(sort(g$subject[g$msp_name == "msp_0004"]), c("S1", "S2"))
+    # neither of them can be compared with the other, because no comparison row exists
+    expect_equal(unique(g$same[g$msp_name == "msp_0004"]), "no comparison")
+    expect_equal(unique(g$subjects[g$msp_name == "msp_0004"]), "2")
+    # and a species acquired by all four is reported as four subjects, not as the comparable ones only
+    expect_equal(unique(g$subjects[g$msp_name == "msp_0003"]), "4")
+    # S4's comparisons are below the minimum overlap: not assessable for both species, never counted as lost
+    expect_equal(unname(r["unassessable"]), "2")
+    # msp_0001 keeps its strain in S1-S3, msp_0002 keeps it in S2 and S3 and is replaced in S1
+    expect_equal(unname(r[c("retained", "replaced", "retention")]), c("5", "1", "0.833"))
+    expect_true(all(g$before == "not detected"))
+    expect_equal(nrow(env$M9GetLossGainTable("lost")), 0L)
+    expect_equal(env$M9PlotLossGain("m9_lg_0"), "OK"); expect_true(file.exists("m9_lg_0.png"))
+    for (f in c("strain_species_no_longer_detected.csv", "strain_species_newly_detected.csv",
+                "strain_subject_outcomes.csv")) expect_true(file.exists(f))
+    x <- utils::read.csv("strain_subject_outcomes.csv", check.names = FALSE)
+    expect_equal(sum(x$strain_retained), 5)
+  })
+})
+
+test_that("species turnover needs the sample detection table and valid visits", {
+  .m9_in_tmp({
+    .m9_test_bundle("module9", turnover = TRUE)
+    env$M9ReadUpload("module9", "metadata.txt", "taxonomy.txt")
+    env$M9SetStrainSettings(1e-4, 50, c("V1", "V2", "V3", "donor"), "V1", "V2", "V1")
+    expect_error(env$M9ComputeLossGain("V2", "V1"), "must come before")
+    expect_error(env$M9ComputeLossGain("V1", "V1"), "two different visits")
+    expect_error(env$M9ComputeLossGain("V1", "V9"), "Unknown visit")
+    expect_error(env$M9GetLossGainTable("lost"), "settings first")
+    set <- env$.m9_wf_get(); set$bundle$detection <- NULL; env$.m9_wf_put(set)
+    expect_error(env$M9ComputeLossGain("V1", "V2"), "sample_detection.txt")
   })
 })

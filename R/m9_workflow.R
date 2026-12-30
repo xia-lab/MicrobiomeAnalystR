@@ -540,64 +540,120 @@ M9WriteSharingView <- function(top = 30L) {
   c(species = nrow(x), rows = length(rows), file = "strain_sharing_view.json")
 }
 
-# Whether each sample carries a strain of each species, and how much of the alignment its profile covers.
-# Same rule as .m9_wf_strain_states: the profile covers at least the minimum overlap; without the coverage columns,
-# one of its comparisons is assessed (coverage is then NA). One row per species and sample with a profile there.
-.m9_wf_strain_coverage <- function(set) {
-  p <- set$classified
-  x <- data.frame(msp_name = rep(p$msp_name, 2L), sample = c(p$sample1, p$sample2), stringsAsFactors = FALSE)
-  cov <- c("noIUPAC_info_pc_sample1", "noIUPAC_info_pc_sample2")
-  if (all(cov %in% names(p))) {
-    x$coverage <- suppressWarnings(as.numeric(c(p[[cov[1L]]], p[[cov[2L]]])))
-    x$strain <- !is.na(x$coverage) & x$coverage >= set$settings$overlap
-  } else {
-    x$coverage <- NA_real_
-    x$strain <- rep(p$assessed, 2L)
+# Detection and comparability are two different questions, and are kept apart.
+# Detected: Meteor2 wrote a strain profile for that species in that sample (sample_detection.txt). It does so when
+#   enough of the species' signature genes are covered (Ghozlane et al. 2025, Microbiome 13:227).
+# Comparable: two profiles share at least the minimum strict overlap of the strain settings. Pairs below it are
+#   reported on their own and left out of the rates, as in Podlesny et al. 2022 (Microbiome 10:53) and
+#   Lou et al. 2021 (Cell Rep Med 2:100393). A pair that cannot be compared is never read as a species that has gone.
+.m9_wf_detected_keys <- function(set) {
+  det <- set$bundle$detection
+  if (is.null(det)) {
+    stop("This analysis needs the sample detection table: add sample_detection.txt to the strain ZIP and upload again.",
+         call. = FALSE)
   }
-  x <- x[order(-x$strain), , drop = FALSE]
-  x[!duplicated(paste(x$msp_name, x$sample, sep = "\t")), , drop = FALSE]
+  ok <- det$profile_status == "profiled"
+  unique(paste(det$msp_name[ok], det$sample_id[ok], sep = "\t"))
 }
 
-# Groups of samples linked by "same strain", as one group number per sample.
-.m9_wf_strain_groups <- function(samples, a, b) {
-  g <- stats::setNames(seq_along(samples), samples)
-  for (i in seq_along(a)) {
-    from <- g[[b[i]]]; to <- g[[a[i]]]
-    if (from != to) g[g == from] <- to
+# Every species the detection table knows, and its name. Meteor2 writes no comparison table for a species profiled
+# in a single sample, so set$ids (the species that have one) would miss exactly the clearest single-visit changes.
+.m9_wf_species_universe <- function(set) {
+  det <- set$bundle$detection
+  ids <- unique(c(set$ids, sort(unique(det$msp_name[det$profile_status == "profiled"]))))
+  ids <- ids[!is.na(ids)]
+  lab <- set$labels[intersect(names(set$labels), ids)]
+  more <- setdiff(ids, names(lab))
+  if (length(more)) {
+    tax <- set$bundle$taxonomy
+    v <- if (is.null(tax)) rep(NA_character_, length(more)) else
+      as.character(tax$species[match(more, tax$msp_name)])
+    v[!is.na(v) & !nzchar(trimws(v))] <- NA
+    lab <- c(lab, stats::setNames(v, more))
   }
-  g
+  list(ids = ids, labels = lab)
 }
 
-# The patients who lost (or gained) a strain of one species. x: patient, sample, strain; status: the status of the
-# comparison of two samples. A patient is counted when the strain can be compared with that of at least one other
-# patient. patients: how many are counted (1: no other patient; NA: this one is not counted); same: the patients
-# with the same strain; most: the largest number of counted patients with one and the same strain, or 0.
-.m9_wf_shared_loss <- function(x, status) {
+# How much of the alignment the profile of a species in a sample covers, for the tables. NA when the upload has no
+# per-sample coverage columns, or when that sample has no comparison of this species.
+.m9_wf_profile_coverage <- function(set) {
+  p <- set$classified; cov <- c("noIUPAC_info_pc_sample1", "noIUPAC_info_pc_sample2")
+  x <- data.frame(key = paste(rep(p$msp_name, 2L), c(p$sample1, p$sample2), sep = "\t"),
+                  stringsAsFactors = FALSE)
+  x$coverage <- if (all(cov %in% names(p)))
+    suppressWarnings(as.numeric(c(p[[cov[1L]]], p[[cov[2L]]]))) else rep(NA_real_, nrow(x))
+  x <- x[order(-.m9_wf_or(x$coverage, -Inf)), , drop = FALSE]
+  x <- x[!duplicated(x$key), , drop = FALSE]
+  stats::setNames(x$coverage, x$key)
+}
+
+# Groups of samples that all carry the same strain of one species: complete linkage on the Meteor2 distances, cut at
+# the same-strain cutoff, so every member is within the cutoff of every other member. Meteor2 groups strains the same
+# way (Ghozlane et al. 2025). A comparison that was not assessed never joins two samples.
+.m9_wf_strain_groups <- function(samples, pairs, cutoff) {
+  n <- length(samples)
+  if (n < 2L) return(stats::setNames(seq_len(n), samples))
+  d <- suppressWarnings(as.numeric(pairs$distance)); d[pairs$status == "not_assessed"] <- NA
+  far <- max(1, cutoff * 10, d[!is.na(d)] * 10)
+  m <- matrix(far, n, n, dimnames = list(samples, samples)); diag(m) <- 0
+  i <- match(pairs$sample1, samples); j <- match(pairs$sample2, samples)
+  keep <- !is.na(i) & !is.na(j) & !is.na(d)
+  m[cbind(i[keep], j[keep])] <- d[keep]; m[cbind(j[keep], i[keep])] <- d[keep]
+  stats::cutree(stats::hclust(stats::as.dist(m), method = "complete"), h = cutoff)
+}
+
+# The subjects in which one species is no longer detected (or newly detected), and which of them carry the same
+# strain. x: subject, sample; status: the comparison of two samples, NA when there is no comparison row at all;
+# group: the strain group of each sample.
+# subjects: how many subjects the species changed in (the same number on every row); same: the other subjects with
+# the same strain; reason: why this subject's strain could not be compared with any other ("alone", "low_overlap",
+# "no_comparison", or "" when it could); counted: subjects whose strain could be compared with another subject's;
+# most: the largest number of those carrying one and the same strain, or 0.
+.m9_wf_shared_change <- function(x, status, group) {
   n <- nrow(x)
-  if (n == 1L) return(list(patients = 1L, same = "", counted = 1L, most = 0L))
+  if (n == 1L) return(list(subjects = 1L, same = "", reason = "alone", counted = 1L, most = 0L))
   st <- outer(seq_len(n), seq_len(n), Vectorize(function(i, j)
-    if (i == j) "" else if (x$strain[i] == x$strain[j]) "same_strain" else status(x$sample[i], x$sample[j])))
-  is.in <- rowSums(st == "same_strain" | st == "different_strain") > 0
-  most <- if (any(is.in)) max(table(x$strain[is.in])) else 0L
-  list(patients = ifelse(is.in, sum(is.in), NA_integer_),
-       same = apply(st == "same_strain", 1L, function(s) paste(x$patient[s], collapse = ", ")),
+    if (i == j) NA_character_ else status(x$sample[i], x$sample[j])))
+  able <- !is.na(st) & (st == "same_strain" | st == "different_strain")
+  is.in <- rowSums(able) > 0
+  g <- unname(group[x$sample])
+  most <- if (any(is.in)) max(table(g[is.in])) else 0L
+  same <- vapply(seq_len(n), function(i)
+    if (!is.in[i]) "" else paste(x$subject[-i][is.in[-i] & g[-i] == g[i]], collapse = ", "), "")
+  list(subjects = rep(n, n), same = same,
+       reason = ifelse(is.in, "", ifelse(rowSums(!is.na(st)) > 0, "low_overlap", "no_comparison")),
        counted = sum(is.in), most = if (most > 1L) as.integer(most) else 0L)
+}
+
+# Why a subject has no other subject to compare with, or who carries the same strain, as one line for the page.
+.m9_wf_same_text <- function(same, reason, overlap) {
+  ifelse(reason == "alone", "only this subject",
+         ifelse(reason == "low_overlap", paste0("overlap below ", format(overlap), "%"),
+                ifelse(reason == "no_comparison", "no comparison",
+                       ifelse(nzchar(same), same, "no other subject"))))
 }
 
 .m9_wf_loss_gain <- function(set) {
   x <- set$loss_gain
-  if (is.null(x) || !identical(x$settings, set$settings)) stop("Submit the strain loss and gain settings first.", call. = FALSE)
+  if (is.null(x) || !identical(x$settings, set$settings)) stop("Submit the strain turnover settings first.", call. = FALSE)
   x
 }
 
-#' Strains potentially lost and gained between two visits
-#' @description A strain is potentially lost when it is detected at the first visit and not at the second, and potentially gained when it is
-#' detected at the second visit only; detected means that its profile covers at least the minimum overlap of the
-#' strain settings. A species with a strain at both visits is not counted, also when the strain is a different one.
-#' The counts are not adjusted for differences in total reads between the visits, and nothing is tested.
+#' What happens to each species of a subject between two visits
+#' @description Every subject and species detected at either visit falls in one of four groups. The species is
+#' detected at both visits and the two profiles can be compared: the strain is **retained** when their distance is
+#' within the same-strain cutoff and **replaced** when it is not (Valles-Colomer et al. 2023; Ivanova et al. 2026).
+#' The species is detected at both visits but the profiles share less than the minimum strict overlap:
+#' **not assessable**, left out of the rates and reported on its own (Podlesny et al. 2022; Lou et al. 2021).
+#' The species is detected at one visit only: **no longer detected** or **newly detected** at the later visit
+#' (Schmidt et al. 2022, "species loss"). Detected means that Meteor2 wrote a strain profile for it in that sample,
+#' so a species profiled in a single sample counts too, although it has no comparison table.
+#' Nothing here is adjusted for differences in sequencing depth, and nothing is tested: a species that is no longer
+#' detected may also have fallen below the depth needed to profile it.
 #' @param before,after The two visits (before the earlier one in the visit order).
-#' @return Named character vector: patients (compared), left_out (patients without a sample or a strain profile at
-#' a visit, with the reason), lost, gained, before, after (the visits).
+#' @return Named character vector: subjects (compared), left_out (subjects without a sample or a strain profile at a
+#' visit, with the reason), lost, gained, retained, replaced, comparable (retained plus replaced), unassessable,
+#' retention (retained of the comparable), before, after.
 M9ComputeLossGain <- function(before, after) {
   set <- .m9_wf_get(); .m9_wf_need(set, "classified"); s <- set$settings; md <- set$bundle$metadata
   for (v in list(before, after)) {
@@ -607,7 +663,8 @@ M9ComputeLossGain <- function(before, after) {
   if (match(before, s$order) > match(after, s$order)) {
     stop("The before visit must come before the after visit in the visit order.", call. = FALSE)
   }
-  sample <- lapply(c(before, after), function(v) {
+  detected <- .m9_wf_detected_keys(set)
+  at.visit <- lapply(c(before, after), function(v) {
     at <- md[md$timepoint == v, , drop = FALSE]
     if (anyDuplicated(at$subject_id)) {
       stop("Visit ", v, " has more than one sample for subject(s) ", .m9_wf_some(at$subject_id[duplicated(at$subject_id)]),
@@ -615,92 +672,114 @@ M9ComputeLossGain <- function(before, after) {
     }
     stats::setNames(at$sample_id, at$subject_id)
   })
-  patients <- sort(unique(c(names(sample[[1L]]), names(sample[[2L]]))))
-  a <- unname(sample[[1L]][patients]); b <- unname(sample[[2L]][patients])
-  cov <- .m9_wf_strain_coverage(set); det <- set$bundle$detection
-  profiled <- unique(c(cov$sample, det$sample_id[det$profile_status == "profiled"]))
+  subjects <- sort(unique(c(names(at.visit[[1L]]), names(at.visit[[2L]]))))
+  a <- unname(at.visit[[1L]][subjects]); b <- unname(at.visit[[2L]][subjects])
+  # a sample with no strain profile at all cannot tell a species that has gone from one that was never profiled
+  profiled <- unique(sub("^[^\t]*\t", "", detected))
   gap <- function(x, visit) ifelse(is.na(x), paste("no sample at", visit),
                                    ifelse(x %in% profiled, "", paste("no strain profile at", visit)))
-  why <- cbind(gap(a, before), gap(b, after))
-  why <- apply(why, 1L, function(w) paste(w[nzchar(w)], collapse = " and "))
+  why <- apply(cbind(gap(a, before), gap(b, after)), 1L, function(w) paste(w[nzchar(w)], collapse = " and "))
   out <- nzchar(why)
-  if (all(out)) stop("No patient has a strain profile at both ", before, " and ", after, ".", call. = FALSE)
-  left <- paste0(patients[out], " (", why[out], ")", recycle0 = TRUE)
-  patients <- patients[!out]; a <- a[!out]; b <- b[!out]
+  if (all(out)) stop("No subject has a strain profile at both ", before, " and ", after, ".", call. = FALSE)
+  left <- paste0(subjects[out], " (", why[out], ")", recycle0 = TRUE)
+  subjects <- subjects[!out]; a <- a[!out]; b <- b[!out]
 
-  key <- paste(cov$msp_name, cov$sample, sep = "\t")
-  ev <- do.call(rbind, lapply(set$ids, function(m) {
-    i <- match(paste(m, a, sep = "\t"), key); j <- match(paste(m, b, sep = "\t"), key)
-    x <- cov$strain[i] %in% TRUE; y <- cov$strain[j] %in% TRUE; k <- which(x != y)
+  cls <- set$classified
+  pair <- stats::setNames(cls$status, paste(cls$msp_name, .m9_strain_key(cls$sample1, cls$sample2), sep = "\t"))
+  cov <- .m9_wf_profile_coverage(set); key <- function(m, x) paste(m, x, sep = "\t")
+  universe <- .m9_wf_species_universe(set); labels <- universe$labels
+  all <- do.call(rbind, lapply(universe$ids, function(m) {
+    da <- key(m, a) %in% detected; db <- key(m, b) %in% detected
+    k <- which(da | db)
     if (!length(k)) return(NULL)
-    data.frame(change = ifelse(x[k], "lost", "gained"), msp_name = m, patient = patients[k], sample = ifelse(x[k], a[k], b[k]),
-               before = cov$coverage[i[k]], after = cov$coverage[j[k]], profile_before = !is.na(i[k]),
-               profile_after = !is.na(j[k]), stringsAsFactors = FALSE)
+    st <- unname(.m9_wf_or(pair[key(m, .m9_strain_key(a[k], b[k]))], "not_assessed"))
+    outcome <- ifelse(da[k] & db[k],
+                      ifelse(st == "same_strain", "retained",
+                             ifelse(st == "different_strain", "replaced", "not_assessable")),
+                      ifelse(da[k], "lost", "gained"))
+    data.frame(outcome = outcome, msp_name = m, subject = subjects[k],
+               sample = ifelse(outcome == "gained", b[k], a[k]),
+               before = unname(cov[key(m, a[k])]), after = unname(cov[key(m, b[k])]),
+               detected_before = da[k], detected_after = db[k], stringsAsFactors = FALSE)
   }))
-  if (is.null(ev)) ev <- data.frame(change = character(), msp_name = character(), patient = character(), sample = character(),
-                                    before = numeric(), after = numeric(), profile_before = logical(), profile_after = logical())
-  ev$species <- unname(set$labels[ev$msp_name]); ev$strain <- rep("", nrow(ev))
-  ev$n <- rep(NA_integer_, nrow(ev)); ev$same <- rep("", nrow(ev))
+  if (is.null(all)) {
+    all <- data.frame(outcome = character(), msp_name = character(), subject = character(), sample = character(),
+                      before = numeric(), after = numeric(), detected_before = logical(), detected_after = logical())
+  }
+  ev <- all[all$outcome %in% c("lost", "gained"), , drop = FALSE]
+  ev$change <- ev$outcome
+  ev$species <- unname(labels[ev$msp_name]); ev$strain <- rep("", nrow(ev))
+  ev$n <- rep(NA_integer_, nrow(ev)); ev$same <- rep("", nrow(ev)); ev$reason <- rep("", nrow(ev))
 
-  # Strain names: Meteor2 names no strains. The samples of a species linked by same-strain comparisons share one name,
-  # numbered in patient order over the strains lost and gained.
-  p <- set$classified[set$classified$msp_name %in% ev$msp_name, , drop = FALSE]
-  p <- split(p, p$msp_name); sums <- list()
+  # Strain names: Meteor2 names no strains. The samples of a species that form one complete-linkage group share one
+  # name, numbered in subject order over the species no longer detected and newly detected.
+  sums <- list()
   for (m in unique(ev$msp_name)) {
-    q <- p[[m]]; has <- cov$sample[cov$msp_name == m & cov$strain]
-    link <- q$status == "same_strain" & q$sample1 %in% has & q$sample2 %in% has
-    g <- .m9_wf_strain_groups(has, q$sample1[link], q$sample2[link])
-    i <- which(ev$msp_name == m); i <- i[order(match(ev$patient[i], patients))]
+    i <- which(ev$msp_name == m); i <- i[order(match(ev$subject[i], subjects))]
+    sm <- unique(ev$sample[i])
+    q <- cls[cls$msp_name == m & cls$sample1 %in% sm & cls$sample2 %in% sm, , drop = FALSE]
+    g <- .m9_wf_strain_groups(sm, q, s$cutoff)
     ev$strain[i] <- paste0(m, "-S", match(g[ev$sample[i]], unique(g[ev$sample[i]])))
     st <- stats::setNames(q$status, .m9_strain_key(q$sample1, q$sample2))
+    status <- function(u, v) unname(st[.m9_strain_key(u, v)])
     for (k in intersect(c("lost", "gained"), ev$change[i])) {
       r <- i[ev$change[i] == k]
-      z <- .m9_wf_shared_loss(ev[r, ], function(u, v) unname(.m9_wf_or(st[.m9_strain_key(u, v)], "not_assessed")))
-      ev$n[r] <- z$patients; ev$same[r] <- z$same
-      sums[[length(sums) + 1L]] <- data.frame(change = k, msp_name = m, species = ev$species[r[1L]], n = z$counted,
-                                              same = z$most, stringsAsFactors = FALSE)
+      z <- .m9_wf_shared_change(ev[r, ], status, g)
+      ev$n[r] <- z$subjects; ev$same[r] <- z$same; ev$reason[r] <- z$reason
+      sums[[length(sums) + 1L]] <- data.frame(change = k, msp_name = m, species = ev$species[r[1L]],
+                                              n = length(r), same = z$most, stringsAsFactors = FALSE)
     }
   }
   sums <- if (length(sums)) do.call(rbind, sums) else data.frame(change = character(), msp_name = character(),
     species = character(), n = integer(), same = integer(), stringsAsFactors = FALSE)
   name <- .m9_wf_or(sums$species, sums$msp_name)
   sums <- sums[order(-pmax(sums$n, 1L), -sums$same, tolower(name), sums$msp_name), , drop = FALSE]
-  ev <- ev[order(match(paste(ev$change, ev$msp_name), paste(sums$change, sums$msp_name)), match(ev$patient, patients)), , drop = FALSE]
-  count <- function(k) as.integer(table(factor(ev$patient[ev$change == k], levels = patients)))
-  per <- data.frame(patient = patients, strains_lost = count("lost"), strains_gained = count("gained"), stringsAsFactors = FALSE)
-  set$loss_gain <- list(settings = s, before = before, after = after, events = ev, species = sums, patients = per)
+  ev <- ev[order(match(paste(ev$change, ev$msp_name), paste(sums$change, sums$msp_name)),
+                 match(ev$subject, subjects)), , drop = FALSE]
+  count <- function(w) as.integer(table(factor(all$subject[all$outcome == w], levels = subjects)))
+  per <- data.frame(subject = subjects, species_lost = count("lost"), species_gained = count("gained"),
+                    strain_retained = count("retained"), strain_replaced = count("replaced"),
+                    not_assessable = count("not_assessable"), stringsAsFactors = FALSE)
+  set$loss_gain <- list(settings = s, before = before, after = after, events = ev, species = sums, subjects = per,
+                        all = all)
   .m9_wf_put(set)
 
-  below <- paste0("overlap below ", format(s$overlap), "%")
   for (k in c("lost", "gained")) {
     x <- ev[ev$change == k, , drop = FALSE]
-    y <- data.frame(species = x$species, msp_name = x$msp_name, strain = x$strain, patient = x$patient, x$before, x$after,
-                    ifelse(is.na(x$n), "not counted", as.character(x$n)),
-                    ifelse(is.na(x$n), below, ifelse(x$n == 1L, "", ifelse(nzchar(x$same), x$same, "none"))),
-                    stringsAsFactors = FALSE)
-    names(y)[5:8] <- c(paste0("coverage_", c(before, after), "_pct"), paste0("patients_potentially_", k, "_a_strain_of_this_species"),
-                       paste0("same_strain_potentially_", k, "_by"))
-    .m9_wf_write(y, paste0("strain_loss_gain_potentially_", k, ".csv"))
+    seen <- if (k == "lost") before else after
+    y <- data.frame(species = x$species, msp_name = x$msp_name, strain = x$strain, subject = x$subject,
+                    coverage = if (k == "lost") x$before else x$after, as.character(x$n),
+                    .m9_wf_same_text(x$same, x$reason, s$overlap), stringsAsFactors = FALSE)
+    names(y)[5:7] <- c(paste0("coverage_", seen, "_pct"),
+                       paste0("subjects_in_which_this_species_is_", if (k == "lost") "no_longer" else "newly", "_detected"),
+                       "with_the_same_strain")
+    .m9_wf_write(y, paste0("strain_species_", if (k == "lost") "no_longer" else "newly", "_detected.csv"))
   }
-  .m9_wf_write(stats::setNames(per, c("patient", "strains_potentially_lost", "strains_potentially_gained")),
-               "strain_loss_gain_patients.csv")
-  c(patients = as.character(nrow(per)), left_out = .m9_wf_some(left), lost = as.character(sum(per$strains_lost)),
-    gained = as.character(sum(per$strains_gained)), before = before, after = after)
+  .m9_wf_write(stats::setNames(per, c("subject", paste0("species_no_longer_detected_at_", after),
+                                      paste0("species_newly_detected_at_", after),
+                                      "strain_retained", "strain_replaced", "not_assessable")),
+               "strain_subject_outcomes.csv")
+  able <- sum(per$strain_retained) + sum(per$strain_replaced)
+  c(subjects = as.character(nrow(per)), left_out = .m9_wf_some(left), lost = as.character(sum(per$species_lost)),
+    gained = as.character(sum(per$species_gained)), retained = as.character(sum(per$strain_retained)),
+    replaced = as.character(sum(per$strain_replaced)), comparable = as.character(able),
+    unassessable = as.character(sum(per$not_assessable)),
+    retention = if (able) trimws(.m9_wf_fmt(sum(per$strain_retained) / able)) else "",
+    before = before, after = after)
 }
 
-#' Table of the strains potentially lost or gained, for the page
-#' @param change "lost" or "gained".
-#' @return Data frame of character columns: species, msp_name, patient, strain, before, after (coverage, in %),
-#' patients, same.
+#' Table of the species no longer detected or newly detected, for the page
+#' @param change "lost" (no longer detected at the later visit) or "gained" (newly detected there).
+#' @return Data frame of character columns: species, msp_name, subject, strain, before, after (coverage of the
+#' profile, in %, or "not detected"), subjects (how many subjects the species changed in), same (the subjects
+#' carrying the same strain, or why this one could not be compared).
 M9GetLossGainTable <- function(change = "lost") {
   set <- .m9_wf_get(); x <- .m9_wf_loss_gain(set)$events
   x <- x[x$change == match.arg(change, c("lost", "gained")), , drop = FALSE]
-  pct <- function(v, profile) ifelse(!profile, "no profile", ifelse(is.na(v), "", formatC(v, digits = 1L, format = "f")))
-  data.frame(species = .m9_wf_or(x$species, ""), msp_name = x$msp_name, patient = x$patient, strain = x$strain,
-             before = pct(x$before, x$profile_before), after = pct(x$after, x$profile_after),
-             patients = ifelse(is.na(x$n), "not counted", as.character(x$n)),
-             same = ifelse(is.na(x$n), paste0("overlap below ", format(set$settings$overlap), "%"),
-                           ifelse(x$n == 1L, "only this patient", ifelse(nzchar(x$same), x$same, "no other patient"))),
+  pct <- function(v, det) ifelse(!det, "not detected", ifelse(is.na(v), "", formatC(v, digits = 1L, format = "f")))
+  data.frame(species = .m9_wf_or(x$species, ""), msp_name = x$msp_name, subject = x$subject, strain = x$strain,
+             before = pct(x$before, x$detected_before), after = pct(x$after, x$detected_after),
+             subjects = as.character(x$n), same = .m9_wf_same_text(x$same, x$reason, set$settings$overlap),
              stringsAsFactors = FALSE)
 }
 
@@ -731,17 +810,19 @@ M9GetLossGainTable <- function(change = "lost") {
                    legend.margin = ggplot2::margin(0, 0, 0, 0), legend.box.margin = ggplot2::margin(0, 0, -6, 0))
 }
 
-#' Plot: strains potentially lost and gained per patient, and in several patients
-#' @description Four plots, lost on the left and gained on the right. Top: the same patients in the same order.
-#' Bottom: the species of which two or more patients lost (or gained) a strain, at most 20 on each side.
-#' @param direction "lost" or "gained": what ranks the patients.
-#' @param top Most patients shown.
+#' Plot: species no longer detected and newly detected, per subject and across subjects
+#' @description Four plots, no longer detected on the left and newly detected on the right. Top: the same subjects
+#' in the same order. Bottom: the species that changed in two or more subjects, at most 20 on each side, with the
+#' subjects among them that carry the same strain.
+#' @param direction "lost" or "gained": what ranks the subjects.
+#' @param top Most subjects shown.
 M9PlotLossGain <- function(imgName, format = "png", dpi = 72, direction = "lost", top = 20L) {
   x <- .m9_wf_loss_gain(.m9_wf_get()); direction <- match.arg(direction, c("lost", "gained"))
   col <- list(lost = c("#FFC0CB", "#CD1076"), gained = c("#56B4E9", "#3A5FCD"))
+  gone <- list(lost = "no longer detected", gained = "newly detected")
   short <- function(v, n) ifelse(nchar(v) > n, paste0(substr(v, 1L, n - 3L), "..."), v)
-  p <- x$patients; first <- p[[paste0("strains_", direction)]]
-  p <- utils::head(p[order(-first, -(p$strains_lost + p$strains_gained - first), p$patient), , drop = FALSE], top)
+  p <- x$subjects; first <- p[[paste0("species_", direction)]]
+  p <- utils::head(p[order(-first, -(p$species_lost + p$species_gained - first), p$subject), , drop = FALSE], top)
   sp <- lapply(c(lost = "lost", gained = "gained"), function(k) {
     y <- utils::head(x$species[x$species$change == k & x$species$n > 1L, , drop = FALSE], 20L)
     name <- .m9_wf_or(y$species, y$msp_name); twice <- name %in% name[duplicated(name)]
@@ -749,21 +830,21 @@ M9PlotLossGain <- function(imgName, format = "png", dpi = 72, direction = "lost"
     y
   })
   # one scale for each row of plots, so that lost and gained can be compared
-  most.p <- max(1L, p$strains_lost, p$strains_gained); most.s <- max(1L, sp$lost$n, sp$gained$n)
+  most.p <- max(1L, p$species_lost, p$species_gained); most.s <- max(1L, sp$lost$n, sp$gained$n)
   plots <- c(lapply(c("lost", "gained"), function(k) {
-    d <- data.frame(label = short(p$patient, 16L), n = p[[paste0("strains_", k)]], stringsAsFactors = FALSE)
-    .m9_wf_loss_gain_bars(d, paste0(if (k == "lost") "1" else "2", ". Strains potentially ", k, " per patient"), "Number of strains",
-                          stats::setNames(col[[k]][1L], paste("Strains potentially", k)), most.p)
+    d <- data.frame(label = short(p$subject, 16L), n = p[[paste0("species_", k)]], stringsAsFactors = FALSE)
+    .m9_wf_loss_gain_bars(d, paste0(if (k == "lost") "1" else "2", ". Species ", gone[[k]], ", per subject"),
+                          "Number of species", stats::setNames(col[[k]][1L], paste("Species", gone[[k]])), most.p)
   }), lapply(c("lost", "gained"), function(k) {
-    title <- paste0(if (k == "lost") "3" else "4", ". Strains potentially ", k, " in several patients")
+    title <- paste0(if (k == "lost") "3" else "4", ". Species ", gone[[k]], " in several subjects")
     if (!nrow(sp[[k]])) {
-      return(ggplot2::ggplot() + ggplot2::annotate("text", x = 0, y = 0, label = "No species in 2 or more patients.") +
+      return(ggplot2::ggplot() + ggplot2::annotate("text", x = 0, y = 0, label = "No species in 2 or more subjects.") +
                ggplot2::labs(title = title) + ggplot2::theme_void(base_size = 12) +
                ggplot2::theme(plot.title = ggplot2::element_text(size = 13, face = "bold")))
     }
-    .m9_wf_loss_gain_bars(sp[[k]], title, "Number of patients",
-                          stats::setNames(col[[k]], c(paste("Patients who potentially", k, "a strain of this species"),
-                                                      paste("Patients among them who potentially", k, "the same strain"))), most.s, TRUE)
+    .m9_wf_loss_gain_bars(sp[[k]], title, "Number of subjects",
+                          stats::setNames(col[[k]], c(paste("Subjects in which this species is", gone[[k]]),
+                                                      "Subjects among them carrying the same strain")), most.s, TRUE)
   }))
   # heights in inches: a bar gets thinner when there are many
   h <- function(n, legend) 1.15 + 0.24 * legend + max(1L, n) * (if (n > 30L) 0.21 else if (n > 12L) 0.25 else 0.32)
