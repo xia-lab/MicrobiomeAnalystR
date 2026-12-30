@@ -186,6 +186,17 @@ test_that("donor and recipient pairs come from pair_id and role", {
   })
 })
 
+test_that("the sharing figure and its side plots cope with no assessed pair", {
+  .m9_in_tmp({
+    .m9_test_bundle("module9")
+    env$M9ReadUpload("module9", "metadata.txt", "taxonomy.txt")
+    env$M9SetStrainSettings(1e-4, 100, c("V1", "V2", "V3", "donor"), "V1", "V2", "V1")
+    env$M9ComputeSharing()
+    env$M9PlotSharing("m9_none"); expect_true(file.exists("m9_none.png"))
+    expect_equal(env$M9WriteSharingView(30)[["species"]], "0")
+  })
+})
+
 test_that("complete linkage keeps a strain group within the cutoff", {
   # a and b are the same strain, b and c are too, but a and c are not: single linkage would join all three
   pairs <- data.frame(sample1 = c("a", "b", "a"), sample2 = c("b", "c", "c"),

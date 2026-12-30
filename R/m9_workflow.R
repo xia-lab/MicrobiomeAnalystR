@@ -446,6 +446,11 @@ M9GetSharingTable <- function() {
 M9PlotSharing <- function(imgName, format = "png", dpi = 72, top = 30L) {
   set <- .m9_wf_get(); x <- .m9_wf_need(set, "sharing")$summary; s <- set$settings
   x <- utils::head(.m9_wf_sharing_rows(x), top)
+  if (!nrow(x)) {
+    .m9_wf_device(imgName, format, dpi, 9, 4)
+    on.exit(grDevices::dev.off(), add = TRUE)
+    return(.m9_wf_empty_plot("No assessed pairs."))
+  }
   lab <- .m9_wf_label(set, x$msp_name)
   within <- paste0("Within subject (", s$from, " vs ", s$to, ")")
   between <- paste0("Between subjects (", s$between, ")")
@@ -588,8 +593,8 @@ M9WriteSharingView <- function(top = 30L) {
 }
 
 # Groups of samples that all carry the same strain of one species: complete linkage on the Meteor2 distances, cut at
-# the same-strain cutoff, so every member is within the cutoff of every other member. Meteor2 groups strains the same
-# way (Ghozlane et al. 2025). A comparison that was not assessed never joins two samples.
+# the same-strain cutoff, so every member is within the cutoff of every other member. Ghozlane et al. 2025 also cluster
+# Meteor2 strains by complete linkage, at a wider cutoff (0.005). A comparison that was not assessed never joins two samples.
 .m9_wf_strain_groups <- function(samples, pairs, cutoff) {
   n <- length(samples)
   if (n < 2L) return(stats::setNames(seq_len(n), samples))
@@ -642,7 +647,7 @@ M9WriteSharingView <- function(top = 30L) {
 #' What happens to each species of a subject between two visits
 #' @description Every subject and species detected at either visit falls in one of four groups. The species is
 #' detected at both visits and the two profiles can be compared: the strain is **retained** when their distance is
-#' within the same-strain cutoff and **replaced** when it is not (Valles-Colomer et al. 2023; Ivanova et al. 2026).
+#' within the same-strain cutoff and **replaced** when it is not (Valles-Colomer et al. 2023; Ansorge et al. 2026).
 #' The species is detected at both visits but the profiles share less than the minimum strict overlap:
 #' **not assessable**, left out of the rates and reported on its own (Podlesny et al. 2022; Lou et al. 2021).
 #' The species is detected at one visit only: **no longer detected** or **newly detected** at the later visit
