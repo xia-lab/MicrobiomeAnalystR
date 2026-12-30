@@ -83,6 +83,9 @@
   stats::setNames(grDevices::hcl.colors(max(2L, length(groups)), "Dark 3")[seq_along(groups)], groups)
 }
 
+# "3 / 5" per row; nothing for a table without rows, where paste0() would still give one value.
+.m9_wf_of <- function(same, assessed) sprintf("%s / %s", as.character(same), as.character(assessed))
+
 .m9_wf_empty_plot <- function(text) {
   graphics::plot.new(); graphics::text(0.5, 0.5, text)
   "OK"
@@ -433,9 +436,9 @@ M9GetSharingTest <- function() {
 M9GetSharingTable <- function() {
   x <- .m9_wf_sharing_rows(.m9_wf_need(.m9_wf_get(), "sharing")$summary)
   data.frame(msp_name = x$msp_name, species = ifelse(is.na(x$species), "", x$species),
-             within = paste0(x$related_matched, " / ", x$related_assessed),
+             within = .m9_wf_of(x$related_matched, x$related_assessed),
              within_fraction = .m9_wf_fmt(x$related_fraction),
-             between = paste0(x$unrelated_matched, " / ", x$unrelated_assessed),
+             between = .m9_wf_of(x$unrelated_matched, x$unrelated_assessed),
              between_fraction = .m9_wf_fmt(x$unrelated_fraction),
              p_value = .m9_wf_p(x$p_value), fdr = .m9_wf_p(x$fdr),
              test = unname(.m9_wf_test_text[x$test_status]), stringsAsFactors = FALSE)
@@ -914,7 +917,7 @@ M9GetPersistenceTable <- function() {
   x <- x[x$assessed > 0, , drop = FALSE]
   sp <- unname(set$labels[x$msp_name])
   data.frame(msp_name = x$msp_name, species = ifelse(is.na(sp), "", sp),
-             transition = x$transition, kept = paste0(x$same, " / ", x$assessed), fraction = .m9_wf_fmt(x$fraction),
+             transition = x$transition, kept = .m9_wf_of(x$same, x$assessed), fraction = .m9_wf_fmt(x$fraction),
              different = as.character(x$different), not_assessed = as.character(x$not_assessed),
              stringsAsFactors = FALSE)
 }
@@ -1050,7 +1053,7 @@ M9PlotTransmission <- function(imgName, format = "png", dpi = 72, top = 40L) {
   }
   y <- x[x$msp_name %in% sp, , drop = FALSE]
   y$species <- factor(.m9_wf_label(set, y$msp_name), levels = rev(.m9_wf_label(set, sp)))
-  y$pair <- paste0(y$recipient_subject, " ", y$recipient_visit, "\n(donor ", y$group, ")")
+  y$pair <- sprintf("%s %s\n(donor %s)", y$recipient_subject, y$recipient_visit, y$group)
   y$status <- factor(c(same_strain = "Same strain", different_strain = "Different strain",
                        not_assessed = "Not assessed")[y$status], levels = c("Same strain", "Different strain", "Not assessed"))
   .m9_wf_device(imgName, format, dpi, min(16, 4.5 + 0.9 * length(unique(y$pair))), max(4, 1.8 + 0.28 * length(sp)))

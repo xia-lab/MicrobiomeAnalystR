@@ -186,14 +186,18 @@ test_that("donor and recipient pairs come from pair_id and role", {
   })
 })
 
-test_that("the sharing figure and its side plots cope with no assessed pair", {
+test_that("the tables and figures cope with no assessed pair", {
   .m9_in_tmp({
-    .m9_test_bundle("module9")
+    .m9_test_bundle("module9", roles = TRUE)
     env$M9ReadUpload("module9", "metadata.txt", "taxonomy.txt")
     env$M9SetStrainSettings(1e-4, 100, c("V1", "V2", "V3", "donor"), "V1", "V2", "V1")
     env$M9ComputeSharing()
     env$M9PlotSharing("m9_none"); expect_true(file.exists("m9_none.png"))
     expect_equal(env$M9WriteSharingView(30)[["species"]], "0")
+    expect_equal(nrow(env$M9GetSharingTable()), 0L)
+    env$M9ComputePersistence(); expect_equal(nrow(env$M9GetPersistenceTable()), 0L)
+    expect_equal(env$M9PlotPersistence("m9_none_p"), "OK")
+    env$M9ComputeTransmission(); expect_equal(env$M9PlotTransmission("m9_none_t"), "OK")
   })
 })
 
