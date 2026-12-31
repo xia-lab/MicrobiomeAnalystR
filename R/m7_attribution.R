@@ -630,6 +630,7 @@ M7AttrShift <- function(feature, meta.nm, grpA, grpB, top = 20, imgName = "attr_
   # Khoi review 2026-12-13: species names cut at 40 characters on the plot (full names in the CSV);
   # title = "ID | name" cut at 40 characters, the full name stays in the one-line answer
   if (!exists(".sr_cut_label", mode = "function")) .load.scripts.on.demand("sr_plots.Rc");
+  if (!exists(".m7_ma_names", mode = "function")) .load.scripts.on.demand("m7_module_abundance.Rc");
   sh.plot <- sh; sh.plot$species <- .sr_cut_label(sh.plot$species);
   p <- M7PlotContributionShift(sh.plot, top.carriers = top);
   ttl <- if (a$pipeline == "meteor2") .m7_ma_names(feature) else .sr_cut_label(a$feature.names[[feature]]);
