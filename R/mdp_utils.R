@@ -1778,7 +1778,7 @@ PlotAlphaData<-function(mbSetObj, data.src, bargraphName, distName, metadata,
 
   # The plot data is what DrawAlphaData reads: the per-sample diversity table (with the metadata) and how to lay it out.
   pd <- list(df = alpha.data, pd = (distName == "PD"), metadata = metadata, smplord = smplord, colors = colors,
-             width = width, meta = (mbSetObj$module.type == "meta"));
+             width = width, meta = (mbSetObj$module.type == "meta"), rank = taxrank);
   box <- DrawAlphaData(pd, img.base, format, dpi);
   .ov_plot_data(bargraphName, pd, "DrawAlphaData", list(imgName = img.base, format = format, dpi = dpi));
   
@@ -1799,6 +1799,12 @@ PlotAlphaData<-function(mbSetObj, data.src, bargraphName, distName, metadata,
   return(.set.mbSetObj(mbSetObj))
 }
 
+# The taxonomic level an alpha-diversity figure was computed at, for its axis title.
+.alphaLevel <- function(rank){
+  if(is.null(rank) || is.na(rank[1]) || rank[1] == ""){ return("") }
+  return(paste0(" (", rank[1], " level)"));
+}
+
 # Draws the alpha-diversity plot from its plot data alone (pd: df, pd (TRUE for Faith's PD), metadata, smplord, colors, width, meta).
 # Returns the ggplot invisibly; sets the global `ylimits` the alpha box plot is cut to, as the plotter always did.
 DrawAlphaData <- function(pd, imgName, format="png", dpi=default.dpi){
@@ -1812,7 +1818,7 @@ DrawAlphaData <- function(pd, imgName, format="png", dpi=default.dpi){
     box <- ggplot(pd$df, aes_string(x = "samples", y = "value", color = metadata)) +
       geom_point(size = 3, alpha = 0.7) +
       scale_x_discrete(limits = smplord) +
-      labs(y = "Alpha Diversity Measure\nPD") +
+      labs(y = paste0("Alpha Diversity Measure", .alphaLevel(pd$rank), "\nPD")) +
       theme_bw() +
       theme(axis.text.x = element_text(angle = 45, hjust = 1, vjust = 1))
   } else {
@@ -1823,7 +1829,7 @@ DrawAlphaData <- function(pd, imgName, format="png", dpi=default.dpi){
       box <- box + geom_errorbar(aes(ymax = value + se, ymin = value - se), width = 0.1)
     }
     box <- box + theme(axis.text.x = element_text(angle = -90, vjust = 0.5, hjust = 0))
-    box <- box + ylab("Alpha Diversity Measure")
+    box <- box + ylab(paste0("Alpha Diversity Measure", .alphaLevel(pd$rank)))
     box <- box + facet_wrap(~variable, nrow = 1, scales = "free_y")
     box = box + scale_x_discrete(limits=c(smplord));
     box = box + theme_bw() + theme(axis.text.x = element_text(angle = 45, hjust = 1,vjust= 1));
@@ -2119,7 +2125,7 @@ sink();
     mbSetObj$imgSet$alpha.box<-boxplotName;
     
     # The plot data is what DrawAlphaBoxData reads: the alpha-diversity table, and the y range PlotAlphaData cut its figure to.
-    pd <- list(data = data, metadata = metadata, colors = colors, ylimits = ylimits, meta = (mbSetObj$module.type == "meta"));
+    pd <- list(data = data, metadata = metadata, colors = colors, ylimits = ylimits, meta = (mbSetObj$module.type == "meta"), rank = mbSetObj$analSet$alpha.taxalvl);
     DrawAlphaBoxData(pd, img.base, format, dpi);
     .ov_plot_data(boxplotName, pd, "DrawAlphaBoxData", list(imgName = img.base, format = format, dpi = dpi));
     
@@ -2169,7 +2175,7 @@ DrawAlphaBoxData <- function(pd, imgName, format="png", dpi=default.dpi){
             axis.text.y = element_text(size = 11),
             legend.text = element_text(size = 11)) + #adjust titles
       labs(title = "",
-           y= paste("Alpha-diversity Index:", as.character(data$variable[[1]]), sep = " "),
+           y= paste0("Alpha-diversity Index: ", as.character(data$variable[[1]]), .alphaLevel(pd$rank)),
            x="") + #remove x = CLASS, add title name, change y name
       theme(axis.title.y = element_text(size=14)) + 
       coord_cartesian(ylim = c(ylimits[1], ylimits[2]));
