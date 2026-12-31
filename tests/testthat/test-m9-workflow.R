@@ -145,6 +145,9 @@ test_that("sharing, persistence, structure and per-species views run and write t
     expect_equal(tab$within[tab$msp_name == "msp_0002"], "2 / 3")
     expect_equal(tab$between[tab$msp_name == "msp_0001"], "0 / 6")
     expect_equal(env$M9PlotSharing("m9_sharing_0"), "OK"); expect_true(file.exists("m9_sharing_0.png"))
+    cc <- env$M9PlotCutoffCheck("m9_cutoff_0"); expect_true(file.exists("m9_cutoff_0.png"))
+    # returns the assessed pairs and those at or below the cutoff, within and between subjects
+    expect_true(cc[["within_n"]] > 0 && cc[["within_below"]] <= cc[["within_n"]] && cc[["between_below"]] <= cc[["between_n"]])
 
     p <- env$M9ComputePersistence()
     expect_equal(unname(p["transitions"]), 2)   # V1 to V2, V2 to V3 (no subject at V3 and donor)

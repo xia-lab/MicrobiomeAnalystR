@@ -477,6 +477,54 @@ M9PlotSharing <- function(imgName, format = "png", dpi = 72, top = 30L) {
   "OK"
 }
 
+#' Plot: distances of the assessed within-subject and between-subject pairs, with the strain cutoff drawn in
+#'
+#' A check of the cutoff on the user's own data, in the way Truong et al. 2017 (Genome Res 27:626) and
+#' Valles-Colomer et al. 2023 (Nature 614:125) set a same-strain threshold: pairs of samples from one subject
+#' should lie mostly below it, pairs of unrelated subjects almost all above it. Pairs below the minimum overlap
+#' are not shown (they are not assessed). A distance of 0 is drawn at the left edge, as "0".
+#' @return Named numeric vector: within_n, within_below, between_n, between_below (assessed pairs, and those at
+#' or below the cutoff).
+M9PlotCutoffCheck <- function(imgName, format = "png", dpi = 72) {
+  set <- .m9_wf_get(); res <- .m9_wf_need(set, "sharing"); s <- set$settings
+  p <- res$pairs
+  d <- suppressWarnings(as.numeric(p$distance))
+  keep <- p$status != "not_assessed" & is.finite(d) & d >= 0
+  p <- p[keep, , drop = FALSE]; d <- d[keep]
+  within <- paste0("Within subject (", s$from, " vs ", s$to, ")")
+  between <- paste0("Between subjects (", s$between, ")")
+  grp <- factor(ifelse(p$group == "related", within, between), levels = c(within, between))
+  n <- c(sum(grp == within), sum(grp == between))
+  below <- c(sum(grp == within & d <= s$cutoff), sum(grp == between & d <= s$cutoff))
+  out <- c(within_n = n[1L], within_below = below[1L], between_n = n[2L], between_below = below[2L])
+  .m9_wf_device(imgName, format, dpi, 9, 5)
+  on.exit(grDevices::dev.off(), add = TRUE)
+  if (!length(d)) { .m9_wf_empty_plot("No assessed pairs."); return(out) }
+  floor.d <- 1e-6
+  x <- log10(pmax(d, floor.d))
+  cut.x <- log10(max(s$cutoff, floor.d))
+  lo <- log10(floor.d); hi <- ceiling(max(x, cut.x))
+  breaks <- seq(lo, hi)
+  labs <- ifelse(breaks == lo, "0", paste0("1e", breaks))
+  dat <- data.frame(x = x, group = grp)
+  lab <- data.frame(group = factor(levels(grp), levels = levels(grp)),
+                    text = sprintf("%d of %d at or below the cutoff", below, n))
+  plt <- ggplot2::ggplot(dat, ggplot2::aes(x = x, fill = group)) +
+    ggplot2::geom_histogram(binwidth = 0.1, boundary = lo, colour = "white", linewidth = 0.2) +
+    ggplot2::geom_vline(xintercept = cut.x, linetype = "dashed") +
+    ggplot2::geom_text(data = lab, ggplot2::aes(label = text), x = Inf, y = Inf, hjust = 1.05, vjust = 1.6,
+                       inherit.aes = FALSE, size = 3.6) +
+    ggplot2::facet_wrap(~ group, ncol = 1, scales = "free_y") +
+    ggplot2::scale_x_continuous(breaks = breaks, labels = labs) +
+    ggplot2::coord_cartesian(xlim = c(lo - 0.1, hi + 0.1)) +
+    ggplot2::scale_fill_manual(values = stats::setNames(c("#00BFC4", "#F8766D"), c(within, between)), guide = "none") +
+    ggplot2::labs(x = paste0("Strain distance of the assessed pairs (dashed line: cutoff ", format(s$cutoff), ")"),
+                  y = "Pairs (all species)") +
+    ggplot2::theme_bw(base_size = 12)
+  print(plt)
+  out
+}
+
 # The strain of each subject at the two within-subject visits, per species: what the upload can tell.
 # strain: the profile of that sample covers at least the minimum overlap of the alignment; low: a profile that
 # covers less; none: no profile; "" : no sample at that visit. Without the coverage columns
