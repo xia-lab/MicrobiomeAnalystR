@@ -796,7 +796,11 @@ PerformNormalization <- function(mbSetObj, rare.opt, scale.opt, transform.opt,is
     ###### note, rarefying (should?) affect filt.data in addition to norm
     # PerformRarefaction returns the otu_table itself (not a phyloseq object), so no @otu_table
     mbSetObj$dataSet$filt.data <- data;
+    mbSetObj$dataSet$filt.rarefied <- TRUE;
   }else{
+    # an earlier run of this step rarefied filt.data; this run does not, so put the filtered counts back
+    if(isTRUE(mbSetObj$dataSet$filt.rarefied)) mbSetObj$dataSet$filt.data <- data;
+    mbSetObj$dataSet$filt.rarefied <- FALSE;
     msg <- c(msg, paste("No data rarefaction was performed."));
   }
   
@@ -805,6 +809,12 @@ PerformNormalization <- function(mbSetObj, rare.opt, scale.opt, transform.opt,is
   sample_table <- sample_data(mbSetObj$dataSet$sample_data, errorIfNULL=TRUE);
   orig.phyobj <- readDataQs("orig.phyobj", module.type, dataName);
   orig.tree <- access(orig.phyobj, "phy_tree", errorIfNULL = FALSE);
+  # orig.phyobj is what an earlier run of this step left, with its tree already pruned to that run's taxa; the tree as uploaded is in proc.phyobj.orig
+  first.obj <- readDataQs("proc.phyobj.orig", module.type, dataName);
+  first.tree <- if(is.null(first.obj)) NULL else access(first.obj, "phy_tree", errorIfNULL = FALSE);
+  if(!is.null(first.tree) && sum(rownames(data) %in% first.tree$tip.label) >= sum(rownames(data) %in% orig.tree$tip.label)){
+    orig.tree <- first.tree;
+  }
   if(!is.null(orig.tree)) {
     # prune tree to match surviving taxa after filtering/rarefaction
     current.taxa <- taxa_names(otu_table(data, taxa_are_rows = TRUE));
