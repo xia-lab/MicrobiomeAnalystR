@@ -196,7 +196,8 @@ M7PathwayMaaslin3 <- function(mode, run, target, feature, image, paths, settings
         groups <- list(state$meta$primary=="reference", state$meta$primary=="comparison")
         if (!file.exists(cache)) {
             raw <- get_table(state$paths[5L],"",ids)
-            total <- get_table(state$paths[3L],"",ids)
+            # Meteor2: the 7th path holds the module totals of the same contributions (M7ModuleContribution)
+            total <- get_table(if (length(state$paths)>6L && nzchar(state$paths[7L])) state$paths[7L] else state$paths[3L],"",ids)
             header <- rownames(raw)
             keep <- grepl("\\|",header) & !grepl("^(UNMAPPED|UNINTEGRATED|UNGROUPED)(\\||:|$)",header,ignore.case=TRUE)
             header <- header[keep]
@@ -343,4 +344,45 @@ M7PathwayMaaslin3 <- function(mode, run, target, feature, image, paths, settings
         return(list(ok=1L))
     }
     stop("Unknown action.",call.=FALSE)
+}
+
+#'Species-by-module contributions of Meteor2 data for the Species <-> Module tab
+#'@description Same rule as M7ComputeContribution (m7_function.R) and SrApplyCompleteness (sr_upload.R):
+#'in each sample a species adds its abundance to a module only when its completeness for that module is
+#'at or above the threshold. Abundances are proportions of the sample total, as in the MaAsLin 3 fit.
+#'Writes two tables read by M7PathwayMaaslin3: contributions ("module|species") and module totals.
+#'@param tax.file Meteor2 species table (msp|lineage, one column per sample)
+#'@param comp.file Meteor2 module completeness table (msp_name, mod_id, one column per sample)
+#'@param threshold completeness threshold of the Data Filter page
+#'@param contr.file,total.file output files
+#'@return number of species-module pairs
+M7ModuleContribution <- function(tax.file, comp.file, threshold, contr.file, total.file) {
+    if (!is.finite(threshold) || threshold < 0 || threshold > 1)
+        stop("The completeness threshold must be between 0 and 1.",call.=FALSE)
+    read <- function(f,...) data.table::fread(f,...,header=TRUE,check.names=FALSE,data.table=FALSE,showProgress=FALSE)
+    tax <- read(tax.file)
+    comp <- read(comp.file,colClasses=list(character=1:2))
+    samples <- colnames(tax)[-1L]
+    if (!all(samples %in% colnames(comp)))
+        stop("The completeness table does not contain every sample of the species table.",call.=FALSE)
+    species <- as.character(tax[[1L]])
+    abundance <- as.matrix(tax[,samples,drop=FALSE])
+    abundance[is.na(abundance)] <- 0
+    total <- colSums(abundance)
+    abundance <- sweep(abundance,2L,ifelse(total>0,total,1),"/")
+    idx <- match(as.character(comp[[1L]]),sub("\\|.*$","",species))
+    comp <- comp[!is.na(idx),,drop=FALSE]
+    idx <- idx[!is.na(idx)]
+    score <- as.matrix(comp[,samples,drop=FALSE])
+    value <- abundance[idx,,drop=FALSE]
+    value[is.na(score) | score < threshold - 1e-12] <- 0
+    keep <- rowSums(value) > 0
+    if (!any(keep)) stop("No species reaches the completeness threshold for any module.",call.=FALSE)
+    module <- as.character(comp[[2L]])[keep]
+    value <- value[keep,,drop=FALSE]
+    totals <- rowsum(value,module)
+    write <- function(id,m,f) data.table::fwrite(data.frame(feature=id,m,check.names=FALSE),f,sep="\t",quote=FALSE)
+    write(paste0(module,"|",species[idx[keep]]),value,contr.file)
+    write(rownames(totals),totals,total.file)
+    length(module)
 }
