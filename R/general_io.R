@@ -296,12 +296,10 @@ mydata <- sapply(mydata[,-1,drop=F], format, trim = TRUE)
   rownames(my.meta) <- smpl_nm;
   my.meta.blank <- any(grepl("[[:blank:]]", my.meta)| grepl("[[:blank:]]", names(my.meta)));
   if(my.meta.blank){
-    names(my.meta) <- gsub("\\s+","_", names(my.meta));
-    rownms <- rownames(my.meta);
-    my.meta <- data.frame(sapply(my.meta, function(x) gsub(" ","_",iconv(x, from = "ISO-8859-1", to = "UTF-8"))));
-   rownames(my.meta) <- rownms
     na.msg1 <- c(na.msg1, "Blank spaces in group names are replaced with underscore '_'");
   }
+  names(my.meta) <- SafeGroupNames(names(my.meta));
+  my.meta[] <- lapply(my.meta, SafeGroupNames);
 
   mbSetObj$dataSet$group_names <- colnames(my.meta)
   #na.msg <- paste(na.msg, "The sample data contains a total of ", nrow(mydata), "samples and  ", ncol(mydata), " sample variables.", collapse=" ");
@@ -852,4 +850,31 @@ readDataQs <- function(name, module.nm, dataName) {
   fpath <- if (module.nm == "meta") paste0(dataName, "_data/", name) else name
   if (!ov_qs_exists(fpath)) return(NULL)
   ov_qs_read(file = fpath)
+}
+
+# utilty function to remove from, within, leading and trailing spaces
+# also removes /
+# The labels of a group column in letters, digits and "_", with two different labels never made one: "+" and a closing "-" are signs with a meaning
+# (HIV+ and HIV-, Ccr2(+/-)) and are written "pos" and "neg"; labels that would still be the same are numbered.
+SafeGroupNames <- function(x){
+  x <- trimws(as.character(x));
+  lab <- sort(unique(x[!is.na(x) & x != ""]), method="radix");
+  if(length(lab) == 0){ return(x); }
+  nm <- enc2utf8(lab);
+  num <- grepl("^[+-]?([0-9]+[.]?[0-9]*|[.][0-9]+)([eE][+-]?[0-9]+)?$", nm);
+  nm <- gsub("[\u2212\u2013\u2014]", "-", nm);
+  nm <- gsub(">=|\u2265", "ge", nm); nm <- gsub("<=|\u2264", "le", nm);
+  nm <- gsub(">", "gt", nm, fixed=TRUE); nm <- gsub("<", "lt", nm, fixed=TRUE);
+  nm <- gsub("(?<![\\s_])[+](?![\\p{L}\\p{N}])|[+]$", "pos", nm, perl=TRUE);
+  nm <- gsub("(?<![\\s_])-(?![\\p{L}\\p{N}])|-$", "neg", nm, perl=TRUE);
+  nm <- gsub("(?<=[0-9])[.](?=[0-9])", "\001", nm, perl=TRUE);
+  nm <- gsub("[^\\p{L}\\p{N}\001]+", "_", nm, perl=TRUE);
+  nm <- gsub("^_+|_+$", "", gsub("\001", ".", nm, fixed=TRUE));
+  num <- num | toupper(lab) %in% c("NA", "N/A", "#N/A", "NAN", ".", "?") | (lab == "-" & !("+" %in% lab));   # a missing value stays one
+  nm[num] <- lab[num];
+  same <- nm == "" | nm %in% nm[duplicated(nm)];
+  nm[same] <- paste0(ifelse(nm[same] == "", "group", nm[same]), "_", ave(seq_along(nm[same]), nm[same], FUN=seq_along));
+  out <- nm[match(x, lab)];
+  out[is.na(out)] <- x[is.na(out)];
+  return(out);
 }

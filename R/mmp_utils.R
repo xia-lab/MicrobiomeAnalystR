@@ -612,7 +612,7 @@ performLimma <-function(data,sample_data,sample_type,analysisVar){
     
     myargs[["levels"]] <- design;
     
-    contrast.matrix <- do.call(makeContrasts, myargs);
+    contrast.matrix <- do.call(ContrastsForGroups, myargs);
     fit <- lmFit(feature_table, design)
     fit <- contrasts.fit(fit, contrast.matrix);
     fit <- eBayes(fit);
@@ -5080,4 +5080,40 @@ GetDiabloBerTables <- function(which = "summary"){
   if(!file.exists(f)) return(data.frame());
   tryCatch(utils::read.csv(f, check.names = FALSE, stringsAsFactors = FALSE),
            error = function(e) data.frame());
+}
+
+#' Contrast matrix for groups of any name
+#'
+#' The same matrix as limma's makeContrasts. makeContrasts reads a comparison as an R formula, so it stops at a group
+#' called "Wild type", "High-fat" or "5 mg/kg". Here the group names are looked up as they are written.
+#' @param ... Comparisons such as "A-B" or "(A-B)-(C-D)"; a named one gives its column that name
+#' @param contrasts The comparisons as one character vector
+#' @param levels The design matrix, a factor, or the names of its columns
+ContrastsForGroups <- function(..., contrasts = NULL, levels) {
+  lev <- if (is.factor(levels)) base::levels(levels) else if (is.null(dim(levels))) as.character(levels) else colnames(levels)
+  lev[lev == "(Intercept)"] <- "Intercept"
+  n <- length(lev)
+  con <- c(unlist(list(...)), contrasts)
+  nms <- if (is.null(names(con))) rep("", length(con)) else names(con)
+  nms[!nzchar(nms)] <- con[!nzchar(nms)]
+  one <- function(x) {
+    # a comparison of two groups, by far the most common
+    hit <- which(outer(lev, lev, paste, sep = "-") == x | outer(lev, lev, paste, sep = " - ") == x, arr.ind = TRUE)
+    if (nrow(hit) == 1L) { v <- numeric(n); v[hit[1, 1]] <- v[hit[1, 1]] + 1; v[hit[1, 2]] <- v[hit[1, 2]] - 1; return(v) }
+    # otherwise an expression: each group name, the longest that fits, is replaced by a plain one
+    out <- ""; i <- 1L; len <- nchar(x); by.len <- order(-nchar(lev)); w <- nchar(lev)
+    while (i <= len) {
+      k <- 0L
+      if (i == 1L || grepl("[-+*/( ]", substr(x, i - 1L, i - 1L))) for (j in by.len) {
+        if (w[j] > 0L && substr(x, i, i + w[j] - 1L) == lev[j] && (i + w[j] > len || grepl("[-+*/) ]", substr(x, i + w[j], i + w[j])))) { k <- j; break }
+      }
+      if (k > 0L) { out <- paste0(out, ".L", k); i <- i + w[k] } else { out <- paste0(out, substr(x, i, i)); i <- i + 1L }
+    }
+    env <- stats::setNames(lapply(seq_len(n), function(k) as.numeric(seq_len(n) == k)), paste0(".L", seq_len(n)))
+    v <- tryCatch(eval(parse(text = out), env, baseenv()), error = function(e) NULL)
+    if (!is.numeric(v) || length(v) != n)
+      stop("The comparison \"", x, "\" does not fit the groups of the data: ", paste(lev, collapse = ", "), call. = FALSE)
+    v
+  }
+  matrix(unlist(lapply(con, one)), nrow = n, dimnames = list(Levels = lev, Contrasts = unname(nms)))
 }

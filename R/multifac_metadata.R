@@ -217,6 +217,7 @@ SetDataTypeOfMeta <- function(mbSetObj=NA){
 }
 
 UpdateMetaColName <- function(mbSetObj=NA, oldName, newName){
+  newName <- SafeGroupNames(newName);
 
   mbSetObj <- .get.mbSetObj(mbSetObj);
   sample_data  <- mbSetObj$dataSet$sample_data
@@ -238,7 +239,7 @@ UpdateMetaLevels <- function(mbSetObj=NA,metaNm){
   if(exists("meta.lvls")){ 
       sample_data  <- mbSetObj$dataSet$sample_data
       sel.meta <- sample_data[, metaNm]
-      levels(sel.meta) <- meta.lvls
+      levels(sel.meta) <- SafeGroupNames(meta.lvls)
       sample_data <- cbind(sample_data, sel.meta);
       nms.vec <- colnames(sample_data)
       nms.vec[length(nms.vec)] <- metaNm
@@ -415,7 +416,7 @@ if(class(mbSetObj$dataSet$sample_data) == "sample_data"){
 
 UpdateSampleGroups<-function(mbSetObj=NA, metadata="NA"){
   mbSetObj <- .get.mbSetObj(mbSetObj);
-  cls.lbl <- ClearStrings(as.vector(grp.vec));
+  cls.lbl <- SafeGroupNames(as.vector(grp.vec));
   if(is.null(mbSetObj$dataSet$sample_data)) {
     mbSetObj$dataSet$sample_data <- matrix(nrow = length(cls.lbl))
   }

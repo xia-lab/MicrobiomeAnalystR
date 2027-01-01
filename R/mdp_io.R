@@ -763,8 +763,7 @@ GetDataForPie<-function(data_n, datataxa, txlvl, OtuIdType, feat_cnt){
 ######## Utility Function #######
 ################################# 
 
-# utilty function to remove from, within, leading and trailing spaces
-# also removes /
+
 ClearFactorStrings<-function(cls.nm, query){
   # remove leading and trailing space
   query<- sub("^[[:space:]]*(.*?)[[:space:]]*$", "\\1", query, perl=TRUE);
@@ -772,18 +771,17 @@ ClearFactorStrings<-function(cls.nm, query){
   # kill multiple white space
   query <- gsub(" +","_",query);
   # remove non alphabets and non numbers
-  query <- gsub("[^[:alnum:] ]", "_", query);
+  query <- SafeGroupNames(query);
 
   # test all numbers (i.e. Time points)
   chars <- substr(query, 0, 1);
   num.inx<- chars >= '0' & chars <= '9';
     
-  if(all(num.inx)){
+  if(all(num.inx) && !anyNA(suppressWarnings(as.numeric(query)))){
     query = as.numeric(query);
     nquery <- paste(cls.nm, query, sep="_");
     query <- factor(nquery, levels=paste(cls.nm, sort(unique(query)), sep="_"));
   }else{
-    query[num.inx] <- paste(cls.nm, query[num.inx], sep="_");
     query <- factor(query);
   }
   return (query);

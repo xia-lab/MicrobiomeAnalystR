@@ -1043,7 +1043,9 @@ PerformMaaslin3 <- function(mbSetObj, analysis.var, ref = "NA", taxrank = "OTU",
   discrete <- is.disc(analysis.var);
   if (discrete) {
     lv <- sort(unique(as.character(meta[[analysis.var]])));
-    if (is.na(ref) || !ref %in% lv) ref <- lv[1];
+    if (is.na(ref) || ref %in% c("NA", "")) ref <- lv[1];
+    # a reference the column does not hold is refused: another group taken in its place would turn every difference around
+    if (!ref %in% lv) { AddErrMsg(paste0("The reference group ", ref, " is not in the column ", analysis.var, " (", paste(lv, collapse = ", "), ").")); return(0); }
     meta[[analysis.var]] <- factor(as.character(meta[[analysis.var]]), levels = c(ref, setdiff(lv, ref)));
     if (nlevels(meta[[analysis.var]]) < 2L || any(table(meta[[analysis.var]]) < 2L)) {
       AddErrMsg("At least two samples are needed in each group."); return(0);
@@ -1058,7 +1060,8 @@ PerformMaaslin3 <- function(mbSetObj, analysis.var, ref = "NA", taxrank = "OTU",
     inter.disc <- is.disc(modifier);
     if (inter.disc) {
       ml <- sort(unique(as.character(meta[[modifier]])));
-      inter.base <- if (!is.na(inter.ref) && inter.ref %in% ml) inter.ref else ml[1];
+      inter.base <- if (is.na(inter.ref) || inter.ref %in% c("NA", "")) ml[1] else inter.ref;
+      if (!inter.base %in% ml) { AddErrMsg(paste0("The reference group ", inter.base, " is not in the column ", modifier, " (", paste(ml, collapse = ", "), ").")); return(0); }
       meta[[modifier]] <- factor(as.character(meta[[modifier]]), levels = c(inter.base, setdiff(ml, inter.base)));
       if (nlevels(meta[[modifier]]) < 2L) { AddErrMsg(paste0("The column ", modifier, " has one value only, so there is no interaction to test.")); return(0); }
       if (discrete) {

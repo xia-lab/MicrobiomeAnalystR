@@ -545,10 +545,12 @@ ReadSampleTableMeta <- function(mbSetObj, fileName) {
   my.meta <- data.frame(mydata,check.names=FALSE);
   my.meta.blank <- grep("[[:blank:]]", my.meta);
   if(length(my.meta.blank) >=  1){
-    names(my.meta) <- gsub("\\s+","_", names(my.meta));
     na.msg1 <- c(na.msg1, "Blank spaces in group names are replaced with underscore '_'");
   }
   
+  names(my.meta) <- SafeGroupNames(names(my.meta));
+  my.meta[] <- lapply(my.meta, SafeGroupNames);
+
   for(i in 1:length(mbSetObj$dataSets)){
   dataSet <- mbSetObj$dataSets[[i]];
   dataSet$group_names <- colnames(my.meta)
